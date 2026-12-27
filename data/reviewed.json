@@ -1,0 +1,332 @@
+[
+  {
+    "packages": [
+      "pam"
+    ],
+    "issues": [
+      "CVE-2025-6020"
+    ],
+    "source": "https://github.com/linux-pam/linux-pam/releases/tag/v1.7.1",
+    "severity": "High",
+    "summary": "Privilege escalation in pam_namespace",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "1.7.1"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "cpio"
+    ],
+    "issues": [
+      "CVE-2021-38185"
+    ],
+    "source": "https://nvd.nist.gov/vuln/detail/CVE-2021-38185",
+    "severity": "Medium",
+    "summary": "Integer overflow in pattern file handling",
+    "ranges": [
+      {
+        "introduced": null,
+        "last_affected": "2.13"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libxml2",
+      "lib32-libxml2"
+    ],
+    "issues": [
+      "CVE-2025-49794",
+      "CVE-2025-49795",
+      "CVE-2025-49796",
+      "CVE-2025-6170"
+    ],
+    "source": "https://www.vuxml.org/freebsd/abbc8912-5efa-11f0-ae84-99047d0a6bcc.html",
+    "severity": "High",
+    "summary": "Schematron and xmllint memory safety issues",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "2.14.5"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "openjpeg2"
+    ],
+    "issues": [
+      "CVE-2021-3575"
+    ],
+    "source": "https://security-tracker.debian.org/tracker/CVE-2021-3575",
+    "severity": "Medium",
+    "summary": "OpenJPEG color conversion overflow",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "2.5.1"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "systemd"
+    ],
+    "issues": [
+      "CVE-2025-4598"
+    ],
+    "source": "https://security-tracker.debian.org/tracker/CVE-2025-4598",
+    "severity": "Medium",
+    "summary": "Race condition in systemd-coredump",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "258"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "perl"
+    ],
+    "issues": [
+      "CVE-2025-40909"
+    ],
+    "source": "https://perldoc.perl.org/perl5420delta",
+    "severity": "Low",
+    "summary": "Working directory race in threaded Perl",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "5.42.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "lua51",
+      "lua52",
+      "lua53",
+      "lua54",
+      "lua"
+    ],
+    "issues": [
+      "CVE-2021-43519"
+    ],
+    "source": "https://security-tracker.debian.org/tracker/CVE-2021-43519",
+    "severity": "Low",
+    "summary": "Stack overflow in Lua coroutine handling",
+    "ranges": [
+      {
+        "introduced": "5.4.2",
+        "fixed": "5.4.4"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libtiff"
+    ],
+    "issues": [
+      "CVE-2022-3599",
+      "CVE-2022-34526",
+      "CVE-2022-3570",
+      "CVE-2022-3627",
+      "CVE-2022-3597",
+      "CVE-2022-2056",
+      "CVE-2022-2057",
+      "CVE-2022-2058",
+      "CVE-2022-3970",
+      "CVE-2022-2953",
+      "CVE-2022-2521",
+      "CVE-2022-2520",
+      "CVE-2022-2519"
+    ],
+    "source": "https://libtiff.gitlab.io/libtiff/releases/v4.5.0.html",
+    "severity": "Unknown",
+    "summary": "LibTIFF image handling and command-line tool fixes",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "4.5.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libtiff"
+    ],
+    "issues": [
+      "CVE-2022-1355",
+      "CVE-2022-2867",
+      "CVE-2022-2868",
+      "CVE-2022-2869"
+    ],
+    "source": "https://libtiff.gitlab.io/libtiff/releases/v4.4.0.html",
+    "severity": "Unknown",
+    "summary": "Buffer errors in tiffcrop and tiffcp",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "4.4.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libtiff"
+    ],
+    "issues": [
+      "CVE-2022-1622"
+    ],
+    "source": "https://security-tracker.debian.org/tracker/CVE-2022-1622",
+    "severity": "Unknown",
+    "summary": "LZW decoding out-of-bounds read",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "4.4.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libtiff"
+    ],
+    "issues": [
+      "CVE-2022-1623"
+    ],
+    "source": "https://security-tracker.debian.org/tracker/CVE-2022-1623",
+    "severity": "Unknown",
+    "summary": "LZW decoding out-of-bounds read",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "4.4.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libtiff"
+    ],
+    "issues": [
+      "CVE-2022-48281"
+    ],
+    "source": "https://nvd.nist.gov/vuln/detail/CVE-2022-48281",
+    "severity": "Unknown",
+    "summary": "Buffer overflow in tiffcrop",
+    "ranges": [
+      {
+        "introduced": null,
+        "last_affected": "4.5.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "linux"
+    ],
+    "issues": [
+      "CVE-2021-43976"
+    ],
+    "source": "https://cdn.kernel.org/pub/linux/kernel/v5.x/ChangeLog-5.16.3",
+    "severity": "Unknown",
+    "summary": "Mainline mwifiex USB receive handling",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "5.16.3"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "linux"
+    ],
+    "issues": [
+      "CVE-2021-4095"
+    ],
+    "source": "https://bugzilla.redhat.com/show_bug.cgi?id=2031194",
+    "severity": "Unknown",
+    "summary": "KVM dirty ring null dereference",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "5.17"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "linux"
+    ],
+    "issues": [
+      "CVE-2021-4028"
+    ],
+    "source": "https://security-tracker.debian.org/tracker/CVE-2021-4028",
+    "severity": "Unknown",
+    "summary": "Mainline kernel fix from 5.15-rc4",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "5.15"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "linux"
+    ],
+    "issues": [
+      "CVE-2021-3752"
+    ],
+    "source": "https://bugzilla.redhat.com/show_bug.cgi?id=CVE-2021-3752",
+    "severity": "Unknown",
+    "summary": "Bluetooth socket lifetime error",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "5.15.3"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "perl"
+    ],
+    "issues": [
+      "CVE-2021-36770",
+      "CVE-2020-16156"
+    ],
+    "source": "https://perldoc.perl.org/5.36.0/perldelta",
+    "severity": "Unknown",
+    "summary": "Updated bundled CPAN and Encode modules",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "5.36.0"
+      }
+    ]
+  },
+  {
+    "packages": [
+      "libtiff"
+    ],
+    "issues": [
+      "CVE-2022-1354"
+    ],
+    "source": "https://advisories.gitlab.com/conan/libtiff/CVE-2022-1354/",
+    "severity": "Unknown",
+    "summary": "Buffer overflow in tiffinfo",
+    "ranges": [
+      {
+        "introduced": null,
+        "fixed": "4.4.0"
+      }
+    ]
+  }
+]

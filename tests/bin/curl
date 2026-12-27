@@ -1,0 +1,39 @@
+#!/bin/sh
+[ "$1" = -q ] || exit 3
+for option in --fail '--proto =https' '--connect-timeout 5' '--max-time 30' '--max-filesize 8388608'; do
+    case " $* " in *" $option "*) ;; *) echo "missing $option" >&2; exit 6 ;; esac
+done
+for arg do
+    case "$arg" in *extra-git*|*pam*|*1.7.0-2*) exit 4 ;; esac
+done
+if [ "$FAIL" = curl ]; then
+    printf '\033[31mnetwork error\n' >&2
+    exit 22
+fi
+case "$arg" in
+    https://security.archlinux.org/issues/all.json)
+        printf '%s\n' '[{
+            "name": "AVG-2901", "packages": ["pam"], "status": "Vulnerable",
+            "severity": "High", "type": "arbitrary filesystem access",
+            "affected": "1.7.0-2", "fixed": null, "issues": ["CVE-2025-6020"]
+        },{
+            "name": "AVG-1855", "packages": ["example"], "status": "Unknown",
+            "severity": "Unknown", "type": "unknown",
+            "affected": "5.2.1-2", "fixed": null, "issues": ["CVE-2020-23922"]
+        }]' ;;
+    https://curl.se/docs/vuln.json)
+        [ "$FAIL" != upstream ] || exit 22
+        if [ "$FAIL" = malformed ]; then
+            printf '%s\n' '[]'
+            exit 0
+        fi
+        printf '%s\n' '[{
+            "aliases": ["CVE-2026-125700"],
+            "summary": "Example from curl",
+            "database_specific": {"package":"curl","affects":"lib","severity":"Low"},
+            "affected":[{"ranges":[{"type":"SEMVER","events":[
+                {"introduced":"8.21.0"},{"fixed":"8.24.0"}
+            ]}]}]
+        }]' ;;
+    *) exit 5 ;;
+esac
