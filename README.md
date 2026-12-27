@@ -4,9 +4,10 @@
 
 <h1 align="center">Vulscan</h1>
 
-Vulscan checks the versions of installed Arch Linux packages against Arch and
-upstream security advisories. It lists every package by default and puts the
-actionable version matches at the end of the report.
+Vulscan is a lightweight command-line tool for finding known vulnerabilities
+in installed Linux packages. It compares package versions with security
+advisories from your distribution and upstream projects, then shows matching
+CVEs, severity levels and any reported fixes.
 
 ## Supported Linux distributions
 
@@ -32,10 +33,13 @@ without installing, run `cargo run --release --locked -- start`.
 
 ## Read a scan
 
+By default, Vulscan lists every installed package and shows actionable
+matches at the end of the report.
+
 | Command | Output |
 | --- | --- |
 | `vulscan start` | All installed package versions, inconclusive advisories, actionable matches and coverage |
-| `vulscan start --vulnerable-only` | Arch and upstream version matches, with summary counts for the full inventory |
+| `vulscan start --vulnerable-only` | Actionable version matches, with summary counts for all installed packages |
 | `vulscan start \| less` | A searchable report. Press `G` to jump to the summary. |
 | `vulscan --help` | Usage and requirements |
 
@@ -46,13 +50,15 @@ receive plain text automatically.
 **Actionable version matches** identify releases worth checking. Each entry
 includes the source, severity, issue type or summary, CVEs and any listed fix.
 
-- **Arch affected** means the installed version is at least the affected
-  build and earlier than the listed fix, or matches the known vulnerable build
-  when Arch has no fix recorded. A tracker status of `Fixed` means Arch lists
-  a fix that the installed package has yet to reach.
+- **Distribution advisories** (shown as **Arch affected** on Arch Linux)
+  flag installed versions from the affected build up to, but excluding, the
+  listed fix. If the tracker lists no fix, only the exact affected build
+  qualifies as an actionable match. A tracker status of `Fixed` means a fix
+  exists, even if you still have an older version installed.
 - **Upstream match** means the release falls inside a published upstream
-  range. Arch may already have backported the fix. Check the linked advisory
-  and Arch's package history before drawing conclusions about exposure.
+  range. Your distribution may have backported the fix to an older release.
+  Check the linked advisory and your distribution's package history to
+  confirm whether the fix applies to your installed build.
 
 **Inconclusive advisories** include unknown tracker status, newer builds
 without a recorded fix, incomplete upstream ranges and conflicting evidence.
@@ -68,10 +74,15 @@ package-CVE count.
 
 ## Data and matching
 
+Vulscan reads the list of installed packages from your package manager and
+checks each CVE locally. Package names and versions stay on your machine.
+Scans make no system changes.
+
+### Arch Linux
+
 Scans require `pacman`, `curl` and an internet connection. Vulscan runs
-[`pacman -Q`](https://man.archlinux.org/man/pacman.8) once and downloads two
-public feeds in parallel over HTTPS, independent of the installed inventory.
-Package names and versions stay local. Scans make no system changes.
+[`pacman -Q`](https://man.archlinux.org/man/pacman.8) once and downloads the
+same two public feeds in parallel over HTTPS for every scan.
 
 - The [Arch Security Tracker](https://security.archlinux.org/issues/all.json)
   supplies Arch package versions, issue groups and distribution status.
