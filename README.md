@@ -9,6 +9,8 @@ in installed Linux packages. It compares package versions with security
 advisories from your distribution and upstream projects, then shows matching
 CVEs, severity levels and any reported fixes.
 
+See the [changelog](CHANGELOGS.md) for what's new in each release.
+
 ## Supported Linux distributions
 
 | Distribution | Package manager | Advisory sources |
