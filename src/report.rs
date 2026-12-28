@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 
-use crate::scan::{Detail, Package, Reason, Scan};
+use crate::kernel::{self, Feed, Release, Severity};
+use crate::scan::{Detail, Outside, Package, Reason, Scan};
 use crate::upstream::End;
 
 const SNAPSHOT: &str = include_str!("../data/snapshot-date.txt");
+const KERNEL_IDS_SHOWN: usize = 12;
 
 fn count(n: usize, noun: &str) -> String {
     let suffix = if n == 1 { "" } else { "s" };
@@ -32,6 +34,86 @@ fn title(
     }
 }
 
+fn ids(out: &mut impl Write, ids: &[&str]) -> io::Result<()> {
+    for ids in ids.chunks(4) {
+        writeln!(out, "    {}", ids.join("  "))?;
+    }
+    Ok(())
+}
+
+// Thousands of kernel CVEs can match one release, so summarize them together.
+// Without an installed release, the matches have no later fix recorded.
+fn kernel_detail(
+    out: &mut impl Write,
+    feed: &Feed,
+    release: Option<Release>,
+    issues: &[&str],
+    color: bool,
+) -> io::Result<()> {
+    let records = feed.select(issues);
+    let total = records.len();
+    let highest = records.first().map_or(Severity::Unknown, |r| r.severity);
+    let label = if release.is_some() {
+        "Kernel match"
+    } else {
+        "Inconclusive"
+    };
+    let summary = count(total, "upstream kernel CVE");
+    title(out, label, &format!("{highest:?}"), &summary, color)?;
+    writeln!(
+        out,
+        "    https://git.kernel.org/pub/scm/linux/security/vulns.git"
+    )?;
+    let breakdown: Vec<_> = records
+        .chunk_by(|a, b| a.severity == b.severity)
+        .map(|group| format!("{} {:?}", group.len(), group[0].severity))
+        .collect();
+    writeln!(out, "    Severity: {}", breakdown.join(", "))?;
+    if let Some(release) = release {
+        let fixes = kernel::fixes(&records, release);
+        let clear = fixes.clear;
+        if fixes.open == 0 {
+            writeln!(out, "    First release clear of all listed CVEs: {clear}")?;
+        } else {
+            writeln!(
+                out,
+                "    No release clears every listed CVE. {clear} clears all but {}",
+                fixes.open
+            )?;
+        }
+        if fixes.in_series == 0 {
+            let series = release.series();
+            writeln!(out, "    No fix is listed in the {series} series")?;
+        } else if let Some(v) = fixes.series_clear
+            && fixes.in_series < total
+        {
+            writeln!(
+                out,
+                "    Same release series: {v} clears {}, {} without a listed fix",
+                fixes.in_series,
+                total - fixes.in_series
+            )?;
+        }
+    } else {
+        writeln!(out, "    Affected, with no later fix recorded")?;
+    }
+    writeln!(
+        out,
+        "    Matches may involve drivers or features you don't use."
+    )?;
+    writeln!(out, "    The running kernel may differ until you reboot.")?;
+    let shown: Vec<_> = records
+        .iter()
+        .take(KERNEL_IDS_SHOWN)
+        .map(|r| r.id)
+        .collect();
+    ids(out, &shown)?;
+    if total > shown.len() {
+        writeln!(out, "    and {} more", total - shown.len())?;
+    }
+    Ok(())
+}
+
 fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
     match d.reason {
         Reason::Upstream(a, r) => {
@@ -46,6 +128,12 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
                 End::Fixed(v) => writeln!(out, "fixed in {v}")?,
                 End::LastAffected(v) => writeln!(out, "last affected {v}")?,
             }
+        }
+        Reason::Kernel(feed, release) => {
+            return kernel_detail(out, feed, Some(release), &d.issues, color);
+        }
+        Reason::KernelOpen(feed) => {
+            return kernel_detail(out, feed, None, &d.issues, color);
         }
         Reason::UnknownStart(a) => {
             title(out, "Inconclusive", &a.severity, &a.summary, color)?;
@@ -77,8 +165,15 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
                 Some(version) => writeln!(out, "fixed in {version}")?,
                 None => writeln!(out, "no fix recorded")?,
             }
-            if let Reason::Conflict(_, a) = d.reason {
-                writeln!(out, "    Outside upstream range: {}", a.source)?;
+            match d.reason {
+                Reason::Conflict(_, Outside::Advisory(a)) => {
+                    writeln!(out, "    Outside upstream range: {}", a.source)?;
+                }
+                Reason::Conflict(_, Outside::Kernel(id)) => writeln!(
+                    out,
+                    "    Outside upstream range: https://www.cve.org/CVERecord?id={id}"
+                )?,
+                _ => {}
             }
             if let Reason::ArchConflict(_, other) = d.reason {
                 writeln!(
@@ -89,10 +184,7 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
             }
         }
     }
-    for ids in d.issues.chunks(4) {
-        writeln!(out, "    {}", ids.join("  "))?;
-    }
-    Ok(())
+    ids(out, &d.issues)
 }
 
 fn package_row(
@@ -112,6 +204,8 @@ fn package_row(
         writeln!(out, "no source entry")?;
     } else if p.unparsed {
         writeln!(out, "upstream not checked")?;
+    } else if p.beyond_kernel_data {
+        writeln!(out, "newer than kernel data")?;
     } else if p.ruled_out > 0 {
         writeln!(out, "{} ruled out", count(p.ruled_out, "CVE"))?;
     } else {
@@ -187,6 +281,9 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
 
     writeln!(out, "Vulscan | Arch Security Tracker + upstream advisories")?;
     writeln!(out, "Bundled advisory snapshot: {}", SNAPSHOT.trim())?;
+    if let Some(feed) = scan.kernel {
+        writeln!(out, "Bundled kernel CVE snapshot: {}", feed.date)?;
+    }
     writeln!(
         out,
         "Coverage may be incomplete or stale. Upstream matches may have distro backports."
@@ -235,9 +332,12 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     )?;
     writeln!(
         out,
-        "Arch CVE cross-checks: {} bundled | {} curl\n{} inconclusive {} ruled out by upstream version ranges",
+        "Arch CVE cross-checks: {} bundled | {} curl{}\n{} inconclusive {} ruled out by upstream version ranges",
         scan.bundled_checks,
         scan.curl_checks,
+        scan.kernel
+            .map(|_| format!(" | {} kernel", scan.kernel_checks))
+            .unwrap_or_default(),
         scan.ruled_out,
         if scan.ruled_out == 1 {
             "match"
@@ -250,6 +350,13 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
             out,
             "Upstream comparison skipped for {}.",
             count(unparsed, "unrecognized package version")
+        )?;
+    }
+    for p in packages.iter().filter(|p| p.beyond_kernel_data) {
+        writeln!(
+            out,
+            "Kernel check incomplete: {} {} is newer than the bundled kernel data.",
+            p.name, p.version
         )?;
     }
     writeln!(

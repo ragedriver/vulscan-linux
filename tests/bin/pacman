@@ -6,4 +6,8 @@ if [ "$CURRENT" = yes ]; then
 else
     printf '%s\n' 'pam 1.7.0-2'
 fi
+case "$KERNEL" in
+    yes) printf '%s\n' 'linux 6.17.arch10-1' 'linux-lts 6.12.1-1' ;;
+    newer) printf '%s\n' 'linux 999.0.1.arch1-1' 'linux-lts 999.0-1' ;;
+esac
 [ "$FAIL" != pacman ]

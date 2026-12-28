@@ -1,1 +1,13 @@
 /target
+
+# Local development files
+AGENTS.md
+PROGRESS.md
+.DS_Store
+.vscode/
+.idea/
+*.tar.gz
+
+# Unused logo concepts
+assets/logos/01-scan-v.png
+assets/logos/02-package-scan.png

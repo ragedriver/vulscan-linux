@@ -61,9 +61,15 @@ includes the source, severity, issue type or summary, CVEs and any listed fix.
   range. Your distribution may have backported the fix to an older release.
   Check the linked advisory and your distribution's package history to
   confirm whether the fix applies to your installed build.
+- **Kernel match** groups every kernel CVE with a listed fix that covers an
+  installed `linux` or `linux-lts` release into one entry. It shows the count,
+  severities, the first later release that clears them and up to 12 CVE IDs,
+  most severe first. That release can be a mainline version that isn't out yet.
+  Many kernel CVEs affect drivers or features you may not use.
 
 **Inconclusive advisories** include unknown tracker status, newer builds
 without a recorded fix, incomplete upstream ranges and conflicting evidence.
+Kernel CVEs with no later fix recorded are grouped into one inconclusive entry.
 They remain visible in the full report. A package can have both actionable
 and inconclusive CVEs.
 The filtered view hides inconclusive details while retaining the summary.
@@ -97,6 +103,12 @@ same two public feeds in parallel over HTTPS for every scan.
 - A [dated snapshot](data/README.md) compiled into the binary supplies OpenSSL
   and selected Python package ranges plus individually reviewed fixes. The
   report prints the snapshot date. Update the binary for a newer snapshot.
+- A second [bundled snapshot](data/README.md#linux-kernel) supplies the Linux
+  kernel CVE team's release ranges. It covers the `linux` and `linux-lts`
+  packages only. Other kernels, such as `linux-zen` and `linux-hardened`, are
+  not checked against it. Vulscan checks installed packages, so the running
+  kernel may differ until you reboot. A kernel newer than the last
+  release the snapshot lists for its series is reported as an incomplete check.
 
 Vulscan uses exact Arch package names. It compares epochs and package releases
 using [pacman ordering](https://man.archlinux.org/man/vercmp.8) and normalizes

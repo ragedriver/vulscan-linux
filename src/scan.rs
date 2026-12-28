@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use amivuln_version::pacman_vercmp;
 
 use crate::arch::{Finding, Group, Status};
+use crate::kernel::{self, Exposure, Feed, Release};
 use crate::upstream::{self, Advisory, Assessment, Range};
 
 #[cfg(test)]
@@ -13,6 +14,8 @@ pub struct Scan<'a> {
     pub curl_available: bool,
     pub bundled_checks: usize,
     pub curl_checks: usize,
+    pub kernel: Option<&'a Feed<'a>>,
+    pub kernel_checks: usize,
     pub ruled_out: usize,
 }
 
@@ -22,6 +25,7 @@ pub struct Package<'a> {
     pub arch: bool,
     pub upstream: bool,
     pub unparsed: bool,
+    pub beyond_kernel_data: bool,
     pub ruled_out: usize,
     pub matches: Vec<Detail<'a>>,
     pub review: Vec<Detail<'a>>,
@@ -35,11 +39,20 @@ pub struct Detail<'a> {
 pub enum Reason<'a> {
     Arch(&'a Group),
     Upstream(&'a Advisory, &'a Range),
+    Kernel(&'a Feed<'a>, Release),
+    KernelOpen(&'a Feed<'a>),
     Inconclusive(&'a Group),
-    Conflict(&'a Group, &'a Advisory),
+    Conflict(&'a Group, Outside<'a>),
     ArchConflict(&'a Group, &'a Group),
     UpstreamConflict(&'a Advisory, &'a Advisory),
     UnknownStart(&'a Advisory),
+}
+
+// The source whose complete ranges exclude the installed release.
+#[derive(Clone, Copy)]
+pub enum Outside<'a> {
+    Advisory(&'a Advisory),
+    Kernel(&'a str),
 }
 
 #[derive(Default)]
@@ -58,6 +71,13 @@ struct Evidence<'a> {
     inside: Option<(&'a Advisory, &'a Range)>,
     outside: Option<&'a Advisory>,
     unknown: Option<&'a Advisory>,
+    kernel: Option<KernelEvidence<'a>>,
+}
+
+enum KernelEvidence<'a> {
+    Inside(&'a Feed<'a>, Release),
+    Open(&'a Feed<'a>),
+    Outside(&'a str),
 }
 
 impl<'a> Evidence<'a> {
@@ -99,6 +119,13 @@ impl<'a> Evidence<'a> {
         }
     }
 
+    // The kernel team's records list affected ranges on every branch, so they
+    // replace a manually reviewed bound for the same CVE.
+    fn add_kernel(&mut self, evidence: KernelEvidence<'a>) {
+        (self.inside, self.outside, self.unknown) = (None, None, None);
+        self.kernel = Some(evidence);
+    }
+
     fn resolve(self, ruled_out: &mut usize) -> Option<Reason<'a>> {
         // Explicit distro exclusions and pkgrel backports trump upstream.
         // A later affected build can be a regression after an earlier fix.
@@ -116,9 +143,13 @@ impl<'a> Evidence<'a> {
         if let (Some((inside, _)), Some(outside)) = (self.inside, self.outside) {
             return Some(Reason::UpstreamConflict(inside, outside));
         }
+        let outside = match self.kernel {
+            Some(KernelEvidence::Outside(id)) => Some(Outside::Kernel(id)),
+            _ => self.outside.map(Outside::Advisory),
+        };
         if let Some(g) = self.affected {
-            return Some(match self.outside {
-                Some(a) => Reason::Conflict(g, a),
+            return Some(match outside {
+                Some(source) => Reason::Conflict(g, source),
                 None => Reason::Arch(g),
             });
         }
@@ -126,12 +157,21 @@ impl<'a> Evidence<'a> {
         if let Some((a, r)) = self.inside {
             return Some(Reason::Upstream(a, r));
         }
-        if self.outside.is_some() {
+        if let Some(KernelEvidence::Inside(feed, release)) = self.kernel {
+            return Some(Reason::Kernel(feed, release));
+        }
+        if outside.is_some() {
             *ruled_out += usize::from(self.possible.is_some());
             return None;
         }
+        // A kernel range without a later fix is no more conclusive than a tracker
+        // entry without one, so keep the distribution's own advisory if it exists.
         self.possible
             .map(Reason::Inconclusive)
+            .or(match self.kernel {
+                Some(KernelEvidence::Open(feed)) => Some(Reason::KernelOpen(feed)),
+                _ => None,
+            })
             .or_else(|| self.unknown.map(Reason::UnknownStart))
     }
 }
@@ -141,6 +181,7 @@ pub fn scan<'a>(
     groups: &'a [Group],
     bundled: &'a [Advisory],
     curl: &'a [Advisory],
+    kernel: Option<&'a Feed<'a>>,
 ) -> Scan<'a> {
     let mut index: HashMap<&str, Sources> = HashMap::new();
     for g in groups {
@@ -163,17 +204,21 @@ pub fn scan<'a>(
         curl_available: !curl.is_empty(),
         bundled_checks: 0,
         curl_checks: 0,
+        kernel,
+        kernel_checks: 0,
         ruled_out: 0,
     };
     for (&name, &version) in packages {
         let sources = index.remove(name).unwrap_or_default();
-        let upstream = !sources.bundled.is_empty() || !sources.curl.is_empty();
+        let kernel = kernel.filter(|_| kernel::supported(name));
+        let upstream = !sources.bundled.is_empty() || !sources.curl.is_empty() || kernel.is_some();
         let mut pkg = Package {
             name,
             version,
             arch: !sources.arch.is_empty(),
             upstream,
             unparsed: false,
+            beyond_kernel_data: false,
             ruled_out: 0,
             matches: vec![],
             review: vec![],
@@ -204,6 +249,29 @@ pub fn scan<'a>(
                         }
                     }
                 }
+                if let Some(feed) = kernel {
+                    if let Some(release) = Release::parse(&release) {
+                        // Data that doesn't reach the installed series can't show that it
+                        // is unaffected, so it never rules out another source.
+                        let covered = feed.covers(release);
+                        pkg.beyond_kernel_data = feed.predates(release);
+                        for r in &feed.records {
+                            let evidence = match r.assess(release) {
+                                Exposure::Until(_) => KernelEvidence::Inside(feed, release),
+                                Exposure::Open => KernelEvidence::Open(feed),
+                                Exposure::Outside if covered && issues.contains_key(r.id) => {
+                                    KernelEvidence::Outside(r.id)
+                                }
+                                Exposure::Outside => continue,
+                            };
+                            let issue = issues.entry(r.id).or_default();
+                            scan.kernel_checks += usize::from(issue.tracked);
+                            issue.add_kernel(evidence);
+                        }
+                    } else {
+                        pkg.unparsed = true;
+                    }
+                }
             } else {
                 pkg.unparsed = true;
             }
@@ -218,8 +286,14 @@ pub fn scan<'a>(
             let key = match &reason {
                 Reason::Arch(g) => (0, g.name.as_str(), ""),
                 Reason::Upstream(a, _) => (1, a.issues[0].as_str(), ""),
+                // One entry holds all kernel matches of each kind, listed first.
+                Reason::Kernel(..) => (1, "", ""),
+                Reason::KernelOpen(_) => (2, "", ""),
                 Reason::Inconclusive(g) => (2, g.name.as_str(), ""),
-                Reason::Conflict(g, a) => (3, g.name.as_str(), a.issues[0].as_str()),
+                Reason::Conflict(g, Outside::Advisory(a)) => {
+                    (3, g.name.as_str(), a.issues[0].as_str())
+                }
+                Reason::Conflict(g, Outside::Kernel(id)) => (3, g.name.as_str(), *id),
                 Reason::ArchConflict(g, other) => (4, g.name.as_str(), other.name.as_str()),
                 Reason::UpstreamConflict(a, b) => (5, a.issues[0].as_str(), b.issues[0].as_str()),
                 Reason::UnknownStart(a) => (6, a.issues[0].as_str(), ""),
@@ -235,7 +309,9 @@ pub fn scan<'a>(
         }
         for detail in details.into_values() {
             match detail.reason {
-                Reason::Arch(_) | Reason::Upstream(..) => pkg.matches.push(detail),
+                Reason::Arch(_) | Reason::Upstream(..) | Reason::Kernel(..) => {
+                    pkg.matches.push(detail)
+                }
                 _ => pkg.review.push(detail),
             }
         }

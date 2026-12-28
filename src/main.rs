@@ -1,4 +1,5 @@
 mod arch;
+mod kernel;
 mod report;
 mod scan;
 mod upstream;
@@ -46,6 +47,11 @@ fn start(vulnerable_only: bool) -> io::Result<()> {
     let inventory = run("pacman", &["-Q", "--color", "never"])?;
     let packages = arch::packages(&inventory)?;
     let bundled = upstream::bundled()?;
+    let kernel = packages
+        .keys()
+        .any(|p| kernel::supported(p))
+        .then(kernel::bundled)
+        .transpose()?;
 
     // Both URLs are fixed, regardless of which packages are installed.
     let curl = thread::spawn(|| download(CURL_ADVISORIES).and_then(|b| upstream::curl(&b)));
@@ -60,7 +66,7 @@ fn start(vulnerable_only: bool) -> io::Result<()> {
 
     // Join both downloads even if the primary feed failed.
     let arch = arch?;
-    let scan = scan::scan(&packages, &arch, &bundled, &curl);
+    let scan = scan::scan(&packages, &arch, &bundled, &curl, kernel.as_ref());
     let stdout = io::stdout().lock();
     let color = stdout.is_terminal()
         && std::env::var_os("NO_COLOR").is_none()

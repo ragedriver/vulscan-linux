@@ -1,5 +1,22 @@
 # Vulscan changelog
 
+## v0.2.1
+
+### Added
+
+- Scans now check `linux` and `linux-lts` against a
+  [bundled snapshot](data/README.md#linux-kernel) of 21,901 CVE records from
+  the Linux kernel CVE team.
+- Kernel matches appear as one entry per package with the number of CVEs,
+  their severities and the first later release that clears them. The report
+  says how many are fixed in the installed release series, and when no release
+  clears every CVE.
+- Kernel CVEs with no later fix recorded appear as one inconclusive entry.
+- The report says when an installed kernel is newer than the last release the
+  bundled kernel data lists for its series.
+- Kernel ranges can rule out stale Arch advisories for these packages. An
+  explicit Arch fix or `Not affected` decision still takes precedence.
+
 ## v0.2.0
 
 ### Added

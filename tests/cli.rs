@@ -99,3 +99,39 @@ fn fixes_filter_stale_issues_even_when_the_live_supplement_fails() {
     assert!(report.contains("No actionable version matches"));
     assert!(report.contains("1 inconclusive match ruled out"));
 }
+
+#[test]
+fn kernel_packages_get_one_grouped_entry_each() {
+    for args in [&["start"][..], &["start", "--vulnerable-only"]] {
+        let output = cli().env("KERNEL", "yes").args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let report = String::from_utf8(output.stdout).unwrap();
+        assert!(!report.contains('\x1b'));
+        assert_eq!(report.matches("[Kernel match]").count(), 2);
+        let cleared = |line: &&str| {
+            line.contains("First release clear of all listed CVEs: ")
+                || line.contains("No release clears every listed CVE. ")
+        };
+        assert_eq!(report.lines().filter(cleared).count(), 2);
+        assert!(report.contains("Bundled kernel CVE snapshot: "));
+        assert!(report.contains("6 packages scanned"));
+        // Thousands of CVEs match, but the report stays short.
+        assert!(report.matches("CVE-").count() < 60);
+        assert!(report.contains(" more\n"));
+    }
+    let output = cli().arg("start").output().unwrap();
+    assert!(!String::from_utf8(output.stdout).unwrap().contains("kernel"));
+}
+
+#[test]
+fn a_kernel_newer_than_the_bundled_data_is_never_silent() {
+    for args in [&["start"][..], &["start", "--vulnerable-only"]] {
+        let output = cli().env("KERNEL", "newer").args(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let report = String::from_utf8(output.stdout).unwrap();
+        for package in ["linux 999.0.1.arch1-1", "linux-lts 999.0-1"] {
+            assert!(report.contains(&format!("Kernel check incomplete: {package} is newer")));
+        }
+    }
+}
