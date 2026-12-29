@@ -1,4 +1,4 @@
-# Bundled upstream data
+# Bundled advisory data
 
 `upstream.json` is compiled into Vulscan. The 2026-12-27 snapshot contains
 224 OpenSSL records, 1,375 Python Packaging Advisory Database records and
@@ -23,8 +23,8 @@ is needed to run the installed binary.
   rule. It uses upstream release numbers only. A null introduction means an
   unknown starting version. The `fixed` boundary is exclusive and
   `last_affected` is inclusive. These conservative limits may be later than
-  the first backport. Platform-specific revision numbers must stay in the
-  Arch feed.
+  the first backport. Keep distribution-specific package revisions in the
+  corresponding distribution source.
 
 The Perl 5.36 threshold uses the [bundled module versions](https://perldoc.perl.org/5.36.0/perldelta)
 for [Encode](https://security-tracker.debian.org/tracker/CVE-2021-36770)
@@ -42,6 +42,44 @@ For [CVE-2021-43976](https://ubuntu.com/security/CVE-2021-43976), the
 records the backport of upstream commit `04d80663`. The
 [5.15.3 changelog](https://cdn.kernel.org/pub/linux/kernel/v5.x/ChangeLog-5.15.3)
 records the Bluetooth fix for CVE-2021-3752 in commit `7e22e4db`.
+
+## CachyOS
+
+[`cachyos.json`](cachyos.json) contains six manually reviewed package and CVE
+pairs. Each of the following changes covers both `glibc` and `lib32-glibc`,
+which share a source revision in the CachyOS packaging recipe.
+
+| Upstream advisory | Affected build | Fixed build | CachyOS packaging change |
+| --- | --- | --- | --- |
+| [CVE-2026-0861](https://sourceware.org/pipermail/libc-announce/2026/000049.html) | `2.42+r47+ga1d3294a5bed-2` | `2.42+r50+g453e6b8dbab-2` | [c75d6d3](https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/c75d6d3761a0e39922e5a1628c2186c359f44a1c) |
+| [CVE-2026-0915](https://sourceware.org/pipermail/libc-announce/2026/000050.html) | `2.42+r47+ga1d3294a5bed-2` | `2.42+r50+g453e6b8dbab-2` | [c75d6d3](https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/c75d6d3761a0e39922e5a1628c2186c359f44a1c) |
+| [CVE-2025-15281](https://sourceware.org/pipermail/libc-alpha/2026-January/174306.html) | `2.42+r50+g453e6b8dbab-2` | `2.42+r51+gcbf39c26b258-2` | [22aad20](https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/22aad20347b040206e5cb0c0d65c43caabb7f02e) |
+
+The GNU libc 2.42 branch received the three fixes in revisions
+[49](https://github.com/bminor/glibc/commit/b0ec8fb689df862171f0f78994a3bdeb51313545),
+[50](https://github.com/bminor/glibc/commit/453e6b8dbab935257eb0802b0c97bca6b67ba30e)
+and [51](https://github.com/bminor/glibc/commit/cbf39c26b25801e9bc88499b4fd361ac172d4125).
+The CachyOS recipe moved from revision 47 to 50, then to 51. The middle
+build therefore has two reviewed fixes and one affected CVE. The records
+make no determination about other versions.
+
+Only the custom repositories
+[`cachyos`](https://packages.cachyos.org/package/cachyos/x86_64/glibc),
+[`cachyos-v3`](https://packages.cachyos.org/package/cachyos-v3/x86_64_v3/glibc),
+[`cachyos-v4`](https://packages.cachyos.org/package/cachyos-v4/x86_64_v4/glibc)
+and [`cachyos-znver4`](https://packages.cachyos.org/package/cachyos-znver4/x86_64_v4/glibc)
+qualify for these records. The optimized core and extra repositories carry
+separate rebuilds. An exact fixed build can clear only the same package and
+CVE. No version range or repository fallback is inferred.
+
+When adding records, check both revisions of the packaging recipe against
+the upstream advisory. Retain the full package version, including any epoch
+and package release. Summarize the upstream issue in `summary` and cite
+the packaging change in `source`. The report shows severity as Unknown
+because these packaging changes supply no severity rating. Keep the records
+separate from `reviewed.json`, which uses upstream version ranges.
+The refresh script leaves `cachyos.json` untouched. Run the tests and
+rebuild Vulscan after editing it.
 
 ## Linux kernel
 

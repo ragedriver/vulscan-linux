@@ -1,6 +1,6 @@
 use std::{fmt, io};
 
-use crate::arch::cve;
+use crate::validate::cve;
 
 #[cfg(test)]
 mod tests;
@@ -175,10 +175,6 @@ pub fn fixes(records: &[&Record], release: Release) -> Fixes {
 fn number(id: &str) -> (&str, usize, &str) {
     let (year, n) = id[4..].split_at(4);
     (year, n.len(), n)
-}
-
-pub fn supported(package: &str) -> bool {
-    matches!(package, "linux" | "linux-lts")
 }
 
 pub fn bundled() -> io::Result<Feed<'static>> {

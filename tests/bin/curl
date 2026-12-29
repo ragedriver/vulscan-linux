@@ -4,8 +4,11 @@ for option in --fail '--proto =https' '--connect-timeout 5' '--max-time 30' '--m
     case " $* " in *" $option "*) ;; *) echo "missing $option" >&2; exit 6 ;; esac
 done
 for arg do
-    case "$arg" in *extra-git*|*pam*|*1.7.0-2*) exit 4 ;; esac
+    case "$arg" in *extra-git*|*pam*|*1.7.0-2*|*cachyos*|*glibc*|*8.23.0*) exit 4 ;; esac
 done
+if [ "$CACHYOS" = yes ]; then
+    [ -z "$INFO" ] && [ "$arg" = https://curl.se/docs/vuln.json ] || exit 7
+fi
 if [ "$FAIL" = curl ]; then
     printf '\033[31mnetwork error\n' >&2
     exit 22

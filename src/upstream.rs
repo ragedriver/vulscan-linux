@@ -4,7 +4,9 @@ use std::io;
 use amivuln_version::pacman_vercmp;
 use serde::Deserialize;
 
-use crate::arch::{cve, token};
+use crate::validate::{cve, token};
+
+pub const CURL_URL: &str = "https://curl.se/docs/vuln.json";
 
 #[cfg(test)]
 mod tests;
@@ -130,6 +132,11 @@ pub fn release(package: &str, version: &str) -> Option<String> {
         Some(_) => return None,
         None => v,
     };
+    if !matches!(package, "linux" | "linux-lts") && crate::cachyos::KERNELS.contains(&package) {
+        // Only the stable numeric release in the PKGBUILD identifies an
+        // upstream base version. Never strip a build suffix or guess a branch.
+        return (numeric(v) && matches!(v.split('.').count(), 2 | 3)).then(|| v.to_owned());
+    }
     if package == "linux"
         && let Some((base, arch)) = v.rsplit_once(".arch")
     {

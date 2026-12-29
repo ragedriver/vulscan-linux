@@ -220,7 +220,10 @@ fn bundled_feed_is_valid_and_leaves_reviewed_rules_in_place() {
         Exposure::Outside
     ));
     for a in crate::upstream::bundled().unwrap() {
-        if a.packages.iter().any(|p| supported(p)) {
+        if a.packages
+            .iter()
+            .any(|p| crate::distro::ARCH.supports_kernel(p))
+        {
             for id in &a.issues {
                 assert!(!feed.records.iter().any(|r| r.id == id), "{id}");
             }

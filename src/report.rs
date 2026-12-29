@@ -1,6 +1,8 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 
+use crate::distro::Profile;
+use crate::inventory::Origin;
 use crate::kernel::{self, Feed, Release, Severity};
 use crate::scan::{Detail, Outside, Package, Reason, Scan};
 use crate::upstream::End;
@@ -49,14 +51,15 @@ fn kernel_detail(
     release: Option<Release>,
     issues: &[&str],
     color: bool,
+    upstream_only: bool,
 ) -> io::Result<()> {
     let records = feed.select(issues);
     let total = records.len();
     let highest = records.first().map_or(Severity::Unknown, |r| r.severity);
-    let label = if release.is_some() {
-        "Kernel match"
-    } else {
-        "Inconclusive"
+    let label = match (release, upstream_only) {
+        (None, _) => "Inconclusive",
+        (Some(_), true) => "Upstream kernel match",
+        (Some(_), false) => "Kernel match",
     };
     let summary = count(total, "upstream kernel CVE");
     title(out, label, &format!("{highest:?}"), &summary, color)?;
@@ -69,6 +72,12 @@ fn kernel_detail(
         .map(|group| format!("{} {:?}", group.len(), group[0].severity))
         .collect();
     writeln!(out, "    Severity: {}", breakdown.join(", "))?;
+    if upstream_only {
+        writeln!(
+            out,
+            "    Upstream releases only. Check the installed kernel's patches and backports."
+        )?;
+    }
     if let Some(release) = release {
         let fixes = kernel::fixes(&records, release);
         let clear = fixes.clear;
@@ -114,8 +123,24 @@ fn kernel_detail(
     Ok(())
 }
 
-fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
+fn detail(out: &mut impl Write, d: &Detail, color: bool, profile: &Profile) -> io::Result<()> {
+    let tracker = profile.tracker;
     match d.reason {
+        Reason::Reviewed(fix) => {
+            title(
+                out,
+                &format!("{} affected", profile.name),
+                "Unknown",
+                &fix.summary,
+                color,
+            )?;
+            writeln!(out, "    {}", fix.source)?;
+            writeln!(
+                out,
+                "    Affected build {} | fixed in {}",
+                fix.affected, fix.fixed
+            )?;
+        }
         Reason::Upstream(a, r) => {
             title(out, "Upstream match", &a.severity, &a.summary, color)?;
             writeln!(out, "    {}", a.source)?;
@@ -130,10 +155,17 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
             }
         }
         Reason::Kernel(feed, release) => {
-            return kernel_detail(out, feed, Some(release), &d.issues, color);
+            return kernel_detail(
+                out,
+                feed,
+                Some(release),
+                &d.issues,
+                color,
+                tracker.is_none(),
+            );
         }
         Reason::KernelOpen(feed) => {
-            return kernel_detail(out, feed, None, &d.issues, color);
+            return kernel_detail(out, feed, None, &d.issues, color, tracker.is_none());
         }
         Reason::UnknownStart(a) => {
             title(out, "Inconclusive", &a.severity, &a.summary, color)?;
@@ -145,17 +177,19 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
             writeln!(out, "    Inside range: {}", a.source)?;
             writeln!(out, "    Outside range: {}", b.source)?;
         }
-        Reason::Arch(g)
+        Reason::Distribution(g)
         | Reason::Inconclusive(g)
         | Reason::Conflict(g, _)
-        | Reason::ArchConflict(g, _) => {
+        | Reason::TrackerConflict(g, _) => {
+            let tracker = tracker
+                .ok_or_else(|| io::Error::other("missing source for distribution advisory"))?;
             let label = match d.reason {
-                Reason::Arch(_) => "Arch affected",
-                Reason::Conflict(..) | Reason::ArchConflict(..) => "Conflicting sources",
+                Reason::Distribution(_) => &format!("{} affected", tracker.label),
+                Reason::Conflict(..) | Reason::TrackerConflict(..) => "Conflicting sources",
                 _ => "Inconclusive",
             };
             title(out, label, &g.severity, &g.kind, color)?;
-            writeln!(out, "    https://security.archlinux.org/{}", g.name)?;
+            writeln!(out, "    {}{}", tracker.group_url, g.name)?;
             write!(
                 out,
                 "    Tracker: {:?} | affected {} | ",
@@ -175,16 +209,27 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool) -> io::Result<()> {
                 )?,
                 _ => {}
             }
-            if let Reason::ArchConflict(_, other) = d.reason {
-                writeln!(
-                    out,
-                    "    Excluded by https://security.archlinux.org/{}",
-                    other.name
-                )?;
+            if let Reason::TrackerConflict(_, other) = d.reason {
+                writeln!(out, "    Excluded by {}{}", tracker.group_url, other.name)?;
             }
         }
     }
     ids(out, &d.issues)
+}
+
+fn columns(
+    out: &mut impl Write,
+    widths: (usize, usize, Option<usize>),
+    name: &str,
+    version: &str,
+    repo: &str,
+) -> io::Result<()> {
+    let (n, v, r) = widths;
+    write!(out, "{name:<n$}  {version:<v$}  ")?;
+    if let Some(width) = r {
+        write!(out, "{repo:<width$}  ")?;
+    }
+    Ok(())
 }
 
 fn package_row(
@@ -192,20 +237,24 @@ fn package_row(
     p: &Package,
     only: bool,
     color: bool,
-    widths: (usize, usize),
+    widths: (usize, usize, Option<usize>),
+    profile: &Profile,
 ) -> io::Result<()> {
-    let (n, v) = widths;
-    write!(out, "{:<n$}  {:<v$}  ", p.name, p.version)?;
+    columns(out, widths, p.name, p.version, p.origin.repository())?;
     if !p.matches.is_empty() {
         writeln!(out, "{} actionable", p.matches.len())?;
     } else if !p.review.is_empty() {
         writeln!(out, "{} inconclusive", p.review.len())?;
-    } else if !p.arch && !p.upstream {
+    } else if !p.tracked && !p.upstream {
         writeln!(out, "no source entry")?;
     } else if p.unparsed {
         writeln!(out, "upstream not checked")?;
     } else if p.beyond_kernel_data {
         writeln!(out, "newer than kernel data")?;
+    } else if !p.fixed.is_empty() {
+        writeln!(out, "{} fixed in this build", count(p.fixed.len(), "CVE"))?;
+    } else if profile.reviewed.is_some() && p.tracked {
+        writeln!(out, "no exact reviewed build match")?;
     } else if p.ruled_out > 0 {
         writeln!(out, "{} ruled out", count(p.ruled_out, "CVE"))?;
     } else {
@@ -218,21 +267,36 @@ fn package_row(
             count(p.ruled_out, "CVE")
         )?;
     }
+    if !only {
+        for fix in &p.fixed {
+            writeln!(
+                out,
+                "  {} fixed {} in {} | {}",
+                profile.name, fix.cve, fix.fixed, fix.source
+            )?;
+        }
+    }
     for d in &p.matches {
-        detail(out, d, color)?;
+        detail(out, d, color, profile)?;
     }
     if !only && !p.review.is_empty() {
         if !p.matches.is_empty() {
             writeln!(out, "  Inconclusive advisories for this package")?;
         }
         for d in &p.review {
-            detail(out, d, color)?;
+            detail(out, d, color, profile)?;
         }
     }
     Ok(())
 }
 
 pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::Result<()> {
+    let profile = scan.profile;
+    let upstream = profile.bundled || profile.curl || scan.kernel.is_some();
+    let distribution = profile
+        .tracker
+        .map(|tracker| tracker.label)
+        .or_else(|| profile.reviewed.map(|_| profile.name));
     let packages = &scan.packages;
     let total = packages.len();
     let mut unmatched = Vec::new();
@@ -241,22 +305,38 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     let mut actionable_ids = HashSet::new();
     let mut review_ids = HashSet::new();
     let mut review_packages = 0;
-    let mut arch_entries = 0;
+    let mut tracked = 0;
     let mut combined = 0;
     let mut unparsed = 0;
-    let mut arch_count = 0;
+    let mut distro_count = 0;
     let mut upstream_count = 0;
-    let mut widths = ("PACKAGE".len(), "VERSION".len());
+    let mut widths = (
+        "PACKAGE".len(),
+        "VERSION".len(),
+        profile
+            .inventory
+            .reports_origin
+            .then_some("REPOSITORY".len()),
+    );
+    let (mut cachyos, mut arch, mut third_party, mut unknown) = (0, 0, 0, 0);
+    let mut fixed = 0;
     for p in packages {
-        arch_entries += usize::from(p.arch);
-        combined += usize::from(p.arch || p.upstream);
+        match p.origin {
+            Origin::CachyOS(_) | Origin::CachyOSRebuild(_) => cachyos += 1,
+            Origin::Arch(_) => arch += 1,
+            Origin::ThirdParty(_) => third_party += 1,
+            Origin::Unknown => unknown += 1,
+        }
+        fixed += p.fixed.len();
+        tracked += usize::from(p.tracked);
+        combined += usize::from(p.tracked || p.upstream);
         unparsed += usize::from(p.unparsed);
         if !p.review.is_empty() {
             review_packages += 1;
         }
         for d in &p.matches {
-            if matches!(d.reason, Reason::Arch(_)) {
-                arch_count += d.issues.len();
+            if matches!(d.reason, Reason::Distribution(_) | Reason::Reviewed(_)) {
+                distro_count += d.issues.len();
             } else {
                 upstream_count += d.issues.len();
             }
@@ -270,6 +350,9 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
         }
         widths.0 = widths.0.max(p.name.len());
         widths.1 = widths.1.max(p.version.len());
+        if let Some(width) = &mut widths.2 {
+            *width = (*width).max(p.origin.repository().len());
+        }
         if !p.matches.is_empty() {
             matches.push(p);
         } else if !p.review.is_empty() {
@@ -279,16 +362,51 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
         }
     }
 
-    writeln!(out, "Vulscan | Arch Security Tracker + upstream advisories")?;
-    writeln!(out, "Bundled advisory snapshot: {}", SNAPSHOT.trim())?;
+    writeln!(
+        out,
+        "Vulscan | {} | {}",
+        profile.name, profile.inventory.program
+    )?;
+    if let Some(tracker) = profile.tracker {
+        writeln!(out, "Distribution advisories: {}", tracker.name)?;
+    }
+    if profile.reviewed.is_some() {
+        writeln!(
+            out,
+            "Limited distribution coverage: only selected {} builds have reviewed fixes.",
+            profile.name
+        )?;
+    }
+    if profile.inventory.reports_origin {
+        writeln!(
+            out,
+            "Package origins: {cachyos} CachyOS | {arch} Arch Linux | {third_party} third-party | {unknown} local/unknown"
+        )?;
+        if unknown > 0 {
+            writeln!(
+                out,
+                "Packages without a recorded repository receive upstream checks only."
+            )?;
+        }
+    }
+    if profile.bundled {
+        writeln!(out, "Bundled advisory snapshot: {}", SNAPSHOT.trim())?;
+    }
+    if profile.curl && scan.curl_available {
+        writeln!(out, "Live upstream advisories: curl")?;
+    }
     if let Some(feed) = scan.kernel {
         writeln!(out, "Bundled kernel CVE snapshot: {}", feed.date)?;
     }
-    writeln!(
-        out,
-        "Coverage may be incomplete or stale. Upstream matches may have distro backports."
-    )?;
-    if !scan.curl_available {
+    if upstream {
+        writeln!(
+            out,
+            "Coverage may be incomplete or stale. Upstream matches may have distro backports."
+        )?;
+    } else {
+        writeln!(out, "Coverage may be incomplete or stale.")?;
+    }
+    if profile.curl && !scan.curl_available {
         writeln!(out, "Reduced coverage: curl advisory feed unavailable.")?;
     }
     for (heading, rows) in [
@@ -298,16 +416,10 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     ] {
         if !rows.is_empty() {
             writeln!(out, "\n{heading}")?;
-            writeln!(
-                out,
-                "{:<n$}  {:<v$}  RESULT",
-                "PACKAGE",
-                "VERSION",
-                n = widths.0,
-                v = widths.1
-            )?;
+            columns(out, widths, "PACKAGE", "VERSION", "REPOSITORY")?;
+            writeln!(out, "RESULT")?;
             for p in rows {
-                package_row(out, p, only, color, widths)?;
+                package_row(out, p, only, color, widths, profile)?;
             }
         }
     }
@@ -324,27 +436,60 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
         count(total, "package"),
         total - combined
     )?;
-    writeln!(
-        out,
-        "Name coverage: Arch {arch_entries}/{total} ({:.1}%) | combined {combined}/{total} ({:.1}%)",
-        percent(arch_entries),
-        percent(combined)
-    )?;
-    writeln!(
-        out,
-        "Arch CVE cross-checks: {} bundled | {} curl{}\n{} inconclusive {} ruled out by upstream version ranges",
-        scan.bundled_checks,
-        scan.curl_checks,
-        scan.kernel
-            .map(|_| format!(" | {} kernel", scan.kernel_checks))
-            .unwrap_or_default(),
-        scan.ruled_out,
-        if scan.ruled_out == 1 {
-            "match"
+    write!(out, "Name coverage: ")?;
+    if let Some(label) = distribution {
+        write!(out, "{label} {tracked}/{total} ({:.1}%)", percent(tracked))?;
+    }
+    if upstream {
+        let label = if distribution.is_some() {
+            " | combined"
         } else {
-            "matches"
+            "upstream"
+        };
+        write!(
+            out,
+            "{label} {combined}/{total} ({:.1}%)",
+            percent(combined)
+        )?;
+    }
+    writeln!(out)?;
+    if let Some(tracker) = profile.tracker
+        && upstream
+    {
+        let mut checks = Vec::new();
+        if profile.bundled {
+            checks.push(format!("{} bundled", scan.bundled_checks));
         }
-    )?;
+        if profile.curl {
+            checks.push(format!("{} curl", scan.curl_checks));
+        }
+        if scan.kernel.is_some() {
+            checks.push(format!("{} kernel", scan.kernel_checks));
+        }
+        writeln!(
+            out,
+            "{} CVE cross-checks: {}",
+            tracker.label,
+            checks.join(" | ")
+        )?;
+        writeln!(
+            out,
+            "{} inconclusive {} ruled out by upstream version ranges",
+            scan.ruled_out,
+            if scan.ruled_out == 1 {
+                "match"
+            } else {
+                "matches"
+            }
+        )?;
+    }
+    if profile.reviewed.is_some() {
+        writeln!(
+            out,
+            "Reviewed {} fixes in installed builds: {fixed}",
+            profile.name
+        )?;
+    }
     if unparsed > 0 {
         writeln!(
             out,
@@ -359,12 +504,20 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
             p.name, p.version
         )?;
     }
-    writeln!(
+    write!(
         out,
-        "Actionable: {} | {}\nPackage-CVE matches: {arch_count} Arch, {upstream_count} upstream",
+        "Actionable: {} | {}\nPackage-CVE matches: ",
         count(matches.len(), "package"),
         count(actionable_ids.len(), "unique CVE")
     )?;
+    if let Some(label) = distribution {
+        write!(out, "{distro_count} {label}")?;
+    }
+    if upstream {
+        let separator = if distribution.is_some() { ", " } else { "" };
+        write!(out, "{separator}{upstream_count} upstream")?;
+    }
+    writeln!(out)?;
     writeln!(
         out,
         "Inconclusive: {} | {}{}",

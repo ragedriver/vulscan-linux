@@ -16,6 +16,17 @@ See the [changelog](CHANGELOGS.md) for what's new in each release.
 | Distribution | Package manager | Advisory sources |
 | --- | --- | --- |
 | Arch Linux | `pacman` | [Arch Security Tracker](https://security.archlinux.org/) and [selected upstream advisories](#data-and-matching) |
+| CachyOS | `pacman` | [Reviewed CachyOS builds](data/README.md#cachyos) and [selected upstream advisories](#data-and-matching) |
+
+`vulscan start` reads the distribution's `ID` from
+[`/etc/os-release`](https://www.freedesktop.org/software/systemd/man/latest/os-release.html).
+It uses `/usr/lib/os-release` only if the first file is missing. The ID selects
+a profile that specifies the package manager and advisory sources.
+
+Vulscan recognizes `ID=arch` and `ID=cachyos`. If the ID is missing, invalid
+or unsupported, the scan exits with code `1` before querying packages or
+downloading advisories. Neither `ID_LIKE=arch` nor the presence of `pacman`
+enables the Arch profile.
 
 ## Install or upgrade
 
@@ -35,15 +46,16 @@ without installing, run `cargo run --release --locked -- start`.
 
 ## Read a scan
 
-By default, Vulscan lists every installed package and shows actionable
-matches at the end of the report.
+The report starts with the detected distribution, package manager and
+advisory sources. By default, Vulscan lists every installed package and
+shows actionable matches at the end of the report.
 
 | Command | Output |
 | --- | --- |
 | `vulscan start` | All installed package versions, inconclusive advisories, actionable matches and coverage |
 | `vulscan start --vulnerable-only` | Actionable version matches, with summary counts for all installed packages |
 | `vulscan start \| less` | A searchable report. Press `G` to jump to the summary. |
-| `vulscan --help` | Usage and requirements |
+| `vulscan --help` | Usage, requirements and supported distributions |
 
 Columns adapt to the displayed package names and versions. Severity colors
 appear on a terminal. Set `NO_COLOR=1` for plain output. Pipes and files
@@ -52,17 +64,19 @@ receive plain text automatically.
 **Actionable version matches** identify releases worth checking. Each entry
 includes the source, severity, issue type or summary, CVEs and any listed fix.
 
-- **Distribution advisories** (shown as **Arch affected** on Arch Linux)
-  flag installed versions from the affected build up to, but excluding, the
-  listed fix. If the tracker lists no fix, only the exact affected build
-  qualifies as an actionable match. A tracker status of `Fixed` means a fix
-  exists, even if you still have an older version installed.
+- **Arch affected** flags versions from the affected build up to, but
+  excluding, the listed fix. If the tracker lists no fix, only the exact
+  affected build qualifies as an actionable match. A tracker status of
+  `Fixed` means a fix exists, even if you still have an older version installed.
+- **CachyOS affected** identifies an exact package build from a matching
+  repository. The report links to the packaging change and lists the build
+  with the fix. The full report also lists fixes found in installed builds.
 - **Upstream match** means the release falls inside a published upstream
   range. Your distribution may have backported the fix to an older release.
   Check the linked advisory and your distribution's package history to
   confirm whether the fix applies to your installed build.
-- **Kernel match** groups every kernel CVE with a listed fix that covers an
-  installed `linux` or `linux-lts` release into one entry. It shows the count,
+- **Kernel match** on Arch and **Upstream kernel match** on CachyOS group
+  CVEs with a listed fix by installed kernel. Each entry shows the count,
   severities, the first later release that clears them and up to 12 CVE IDs,
   most severe first. That release can be a mainline version that isn't out yet.
   Many kernel CVEs affect drivers or features you may not use.
@@ -75,54 +89,88 @@ and inconclusive CVEs.
 The filtered view hides inconclusive details while retaining the summary.
 
 **Coverage** measures how many installed names appear in each source or their
-union. A matching name can have only historical advisories. A missing entry or
-a scan with zero matches gives no assurance that the system is safe. A CVE
-affecting two packages counts once in the unique CVE count and twice in the
-package-CVE count.
+union. Sources can be incomplete or out of date, and a matching name may
+have only historical advisories. A missing entry or a scan with zero matches
+gives no assurance that the system is safe. A CVE affecting two packages
+counts once in the unique CVE count and twice in the package-CVE count.
 
 ## Data and matching
 
-Vulscan reads the list of installed packages from your package manager and
-checks each CVE locally. Package names and versions stay on your machine.
-Scans make no system changes.
+Both profiles use `pacman` for inventory and `curl` for HTTPS downloads.
+Live advisories require an internet connection.
+Vulscan checks each CVE locally. Package names, versions and repository
+information stay on your machine. Scans make no system changes.
 
-### Arch Linux
-
-Scans require `pacman`, `curl` and an internet connection. Vulscan runs
-[`pacman -Q`](https://man.archlinux.org/man/pacman.8) once and downloads the
-same two public feeds in parallel over HTTPS for every scan.
-
-- The [Arch Security Tracker](https://security.archlinux.org/issues/all.json)
-  supplies Arch package versions, issue groups and distribution status.
 - The [curl project](https://curl.se/docs/vuln.json) supplies version ranges
-  for curl and libcurl, including fixes in separate release branches. Arch's
-  [curl package](https://archlinux.org/packages/core/x86_64/curl/files/)
-  contains both the command and the shared library. Library-only packages
+  for curl and libcurl, including fixes in separate release branches. The
+  `curl` package on [Arch](https://archlinux.org/packages/core/x86_64/curl/files/)
+  and [CachyOS](https://packages.cachyos.org/package/cachyos-core-v3/x86_64_v3/curl)
+  contains the command and the shared library. Library-only packages
   such as [lib32-curl](https://archlinux.org/packages/multilib/x86_64/lib32-curl/files/)
   receive only advisories that affect the library.
 - A [dated snapshot](data/README.md) compiled into the binary supplies OpenSSL
   and selected Python package ranges plus individually reviewed fixes. The
   report prints the snapshot date. Update the binary for a newer snapshot.
 - A second [bundled snapshot](data/README.md#linux-kernel) supplies the Linux
-  kernel CVE team's release ranges. It covers the `linux` and `linux-lts`
-  packages only. Other kernels, such as `linux-zen` and `linux-hardened`, are
-  not checked against it. Vulscan checks installed packages, so the running
-  kernel may differ until you reboot. A kernel newer than the last
-  release the snapshot lists for its series is reported as an incomplete check.
+  kernel CVE team's release ranges. Both profiles check `linux` and `linux-lts`.
+  The [CachyOS profile](#cachyos) checks four additional kernels. Vulscan checks
+  installed packages, so the running kernel may differ until you reboot.
+  A kernel newer than the last release the snapshot lists for its series is
+  reported as an incomplete check.
 
-Vulscan uses exact Arch package names. It compares epochs and package releases
-using [pacman ordering](https://man.archlinux.org/man/vercmp.8) and normalizes
-known stable release formats only for upstream comparisons. It resolves
-individual CVEs, so resolving one issue in a group keeps the others visible.
-An explicit Arch fix or `Not affected` decision takes priority over an
-upstream match. An upstream range can identify an earlier vulnerable version
-than the one Arch recorded. A known upper bound alone can rule out a stale
-warning, but cannot establish which earlier releases were affected.
+Vulscan uses exact package names and normalizes known stable release formats
+only for upstream comparisons. It counts unrecognized upstream versions as
+skipped. A failed inventory query stops the scan. An unavailable or malformed
+curl advisory feed triggers a reduced-coverage warning.
 
-Coverage can be incomplete or out of date, especially for AUR and locally
-patched builds. Unrecognized upstream versions are counted as skipped. An
-unavailable or malformed curl advisory feed triggers a reduced-coverage
-warning. An invalid Arch feed or failed inventory query stops the scan.
+### Arch Linux
+
+Vulscan runs [`pacman -Q`](https://man.archlinux.org/man/pacman.8) once and
+downloads the [Arch Security Tracker](https://security.archlinux.org/issues/all.json)
+and curl feeds in parallel. An unavailable or invalid Arch feed stops the scan.
+
+Arch comparisons use [pacman ordering](https://man.archlinux.org/man/vercmp.8)
+for epochs and package releases. Vulscan resolves individual CVEs, so resolving
+one issue in a group keeps the others visible. An explicit Arch fix or
+`Not affected` decision takes priority over an upstream match.
+An upstream range can identify an earlier vulnerable version than the one
+Arch recorded. A known upper bound alone can rule out a stale warning,
+but cannot establish which earlier releases were affected.
+
+The Arch profile checks package names and versions without identifying the
+repository each package came from. Arch advisories may be inaccurate for
+AUR packages, local builds or packages from other repositories, including
+CachyOS repositories enabled on Arch Linux.
+
+### CachyOS
+
+**CachyOS scans never contact the Arch Security Tracker or use its advisories**,
+even for packages from Arch repositories. The only live feed is curl. CachyOS
+coverage is limited to the upstream sources above and a small set of
+[reviewed builds](data/README.md#cachyos) for `glibc` and `lib32-glibc`.
+
+Vulscan runs `pacman -Qi` once. The repository column uses the
+[`Installed From` field](https://github.com/CachyOS/pacman/blob/663941f641595667f4e21052ea54060414bfeec3/src/pacman/package.c#L252-L255)
+recorded by CachyOS pacman. Both report modes summarize the entire inventory
+by origin. Vulscan relies on this local record and does not authenticate the
+package or repository.
+
+| Recorded repository | Checks |
+| --- | --- |
+| `cachyos`, `cachyos-v3`, `cachyos-v4`, `cachyos-znver4` | Applicable upstream advisories and exact reviewed builds |
+| `cachyos-core-*` and `cachyos-extra-*` with suffix `v3`, `v4` or `znver4` | Upstream advisories for the [optimized rebuilds](https://wiki.cachyos.org/features/optimized_repos/) |
+| Arch, third-party or missing repository | Applicable upstream advisories only |
+
+Stock pacman and older entries may omit the repository. Vulscan reports
+these packages as local or unknown. It never guesses their origin from a
+version suffix or the repositories currently enabled.
+
+The additional kernel packages are `linux-cachyos`, `linux-cachyos-lts`,
+`linux-cachyos-gcc` and `linux-cachyos-hardened`. Headers, driver modules
+and other variants are excluded from these kernel checks. Findings compare
+the stable base release with upstream CVE ranges.
+[CachyOS kernel patches](https://wiki.cachyos.org/features/kernel/) can
+change which CVEs apply, so verify the installed build before acting.
 
 ## Exit codes and tests
 

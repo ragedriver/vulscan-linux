@@ -1,4 +1,10 @@
 #!/bin/sh
+if [ "$CACHYOS" = yes ]; then
+    [ "$LC_ALL" = C ] && [ "$*" = "-Qi --color never" ] || exit 3
+    printf '%s' "$INFO"
+    [ "$FAIL" != pacman ] || exit 1
+    exit 0
+fi
 [ "$LC_ALL" = C ] && [ "$*" = "-Q --color never" ] || exit 3
 printf '%s\n' 'extra-git 1:2.0-1' 'example 6.1.3-2' 'curl 8.23.0-1'
 if [ "$CURRENT" = yes ]; then

@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, HashMap};
 
-use amivuln_version::pacman_vercmp;
-
-use crate::arch::{Finding, Group, Status};
-use crate::kernel::{self, Exposure, Feed, Release};
+use crate::distro::Profile;
+use crate::inventory::{Compare, Installed, Origin, Packages};
+use crate::kernel::{Exposure, Feed, Release};
+use crate::reviewed::Fix;
+use crate::tracker::{Finding, Group, Status};
 use crate::upstream::{self, Advisory, Assessment, Range};
 
 #[cfg(test)]
 mod tests;
 
 pub struct Scan<'a> {
+    pub profile: &'a Profile,
     pub packages: Vec<Package<'a>>,
     pub curl_available: bool,
     pub bundled_checks: usize,
@@ -22,7 +24,9 @@ pub struct Scan<'a> {
 pub struct Package<'a> {
     pub name: &'a str,
     pub version: &'a str,
-    pub arch: bool,
+    pub origin: Origin<'a>,
+    pub fixed: Vec<&'a Fix>,
+    pub tracked: bool,
     pub upstream: bool,
     pub unparsed: bool,
     pub beyond_kernel_data: bool,
@@ -37,13 +41,14 @@ pub struct Detail<'a> {
 }
 
 pub enum Reason<'a> {
-    Arch(&'a Group),
+    Distribution(&'a Group),
+    Reviewed(&'a Fix),
     Upstream(&'a Advisory, &'a Range),
     Kernel(&'a Feed<'a>, Release),
     KernelOpen(&'a Feed<'a>),
     Inconclusive(&'a Group),
     Conflict(&'a Group, Outside<'a>),
-    ArchConflict(&'a Group, &'a Group),
+    TrackerConflict(&'a Group, &'a Group),
     UpstreamConflict(&'a Advisory, &'a Advisory),
     UnknownStart(&'a Advisory),
 }
@@ -57,7 +62,8 @@ pub enum Outside<'a> {
 
 #[derive(Default)]
 struct Sources<'a> {
-    arch: Vec<&'a Group>,
+    tracker: Vec<&'a Group>,
+    fixes: Vec<&'a Fix>,
     bundled: Vec<&'a Advisory>,
     curl: Vec<&'a Advisory>,
 }
@@ -65,6 +71,7 @@ struct Sources<'a> {
 #[derive(Default)]
 struct Evidence<'a> {
     tracked: bool,
+    reviewed: Option<&'a Fix>,
     affected: Option<&'a Group>,
     excluded: Option<&'a Group>,
     possible: Option<&'a Group>,
@@ -81,7 +88,7 @@ enum KernelEvidence<'a> {
 }
 
 impl<'a> Evidence<'a> {
-    fn add_arch(&mut self, group: &'a Group, finding: Finding) {
+    fn add_tracker(&mut self, group: &'a Group, finding: Finding, compare: Compare) {
         self.tracked = true;
         match finding {
             Finding::Earlier => {}
@@ -90,7 +97,7 @@ impl<'a> Evidence<'a> {
                 // Check the earliest applicable positive against the latest known fix.
                 if self
                     .affected
-                    .is_none_or(|old| pacman_vercmp(&group.affected, &old.affected).is_lt())
+                    .is_none_or(|old| compare(&group.affected, &old.affected).is_lt())
                 {
                     self.affected = Some(group);
                 }
@@ -99,7 +106,7 @@ impl<'a> Evidence<'a> {
                 if self.excluded.is_none_or(|old| {
                     group.status == Status::NotAffected
                         || (old.status != Status::NotAffected
-                            && pacman_vercmp(
+                            && compare(
                                 group.fixed.as_deref().unwrap_or_default(),
                                 old.fixed.as_deref().unwrap_or_default(),
                             )
@@ -126,7 +133,10 @@ impl<'a> Evidence<'a> {
         self.kernel = Some(evidence);
     }
 
-    fn resolve(self, ruled_out: &mut usize) -> Option<Reason<'a>> {
+    fn resolve(self, ruled_out: &mut usize, compare: Compare) -> Option<Reason<'a>> {
+        if let Some(fix) = self.reviewed {
+            return Some(Reason::Reviewed(fix));
+        }
         // Explicit distro exclusions and pkgrel backports trump upstream.
         // A later affected build can be a regression after an earlier fix.
         if let Some(excluded) = self.excluded {
@@ -135,9 +145,9 @@ impl<'a> Evidence<'a> {
                 || excluded
                     .fixed
                     .as_ref()
-                    .is_none_or(|v| pacman_vercmp(v, &current.affected).is_gt())
+                    .is_none_or(|v| compare(v, &current.affected).is_gt())
             {
-                return Some(Reason::ArchConflict(current, excluded));
+                return Some(Reason::TrackerConflict(current, excluded));
             }
         }
         if let (Some((inside, _)), Some(outside)) = (self.inside, self.outside) {
@@ -150,10 +160,10 @@ impl<'a> Evidence<'a> {
         if let Some(g) = self.affected {
             return Some(match outside {
                 Some(source) => Reason::Conflict(g, source),
-                None => Reason::Arch(g),
+                None => Reason::Distribution(g),
             });
         }
-        // A vendor can establish a range earlier than Arch's observed build.
+        // A vendor can establish a range earlier than the tracked build.
         if let Some((a, r)) = self.inside {
             return Some(Reason::Upstream(a, r));
         }
@@ -177,21 +187,42 @@ impl<'a> Evidence<'a> {
 }
 
 pub fn scan<'a>(
-    packages: &BTreeMap<&'a str, &'a str>,
+    profile: &'a Profile,
+    packages: &Packages<'a>,
     groups: &'a [Group],
+    fixes: &'a [Fix],
     bundled: &'a [Advisory],
     curl: &'a [Advisory],
     kernel: Option<&'a Feed<'a>>,
 ) -> Scan<'a> {
+    let compare = profile.inventory.compare;
+    // Unselected sources must not contribute evidence, even if a caller has
+    // already loaded them. A tracker exclusion could hide an upstream match.
+    let groups = if profile.tracker.is_some() {
+        groups
+    } else {
+        &[]
+    };
+    let bundled = if profile.bundled { bundled } else { &[] };
+    let curl = if profile.curl { curl } else { &[] };
+    let kernel = kernel.filter(|_| !profile.kernels.is_empty());
     let mut index: HashMap<&str, Sources> = HashMap::new();
     for g in groups {
         for p in &g.packages {
-            index.entry(p).or_default().arch.push(g);
+            index.entry(p).or_default().tracker.push(g);
+        }
+    }
+    if profile.reviewed.is_some() {
+        for fix in fixes {
+            index.entry(&fix.package).or_default().fixes.push(fix);
         }
     }
     for a in bundled {
         for p in &a.packages {
-            index.entry(p).or_default().bundled.push(a);
+            // The snapshot includes reviewed bounds for the mainline kernel.
+            if p != "linux" || profile.supports_kernel(p) {
+                index.entry(p).or_default().bundled.push(a);
+            }
         }
     }
     for a in curl {
@@ -200,6 +231,7 @@ pub fn scan<'a>(
         }
     }
     let mut scan = Scan {
+        profile,
         packages: Vec::with_capacity(packages.len()),
         curl_available: !curl.is_empty(),
         bundled_checks: 0,
@@ -208,14 +240,24 @@ pub fn scan<'a>(
         kernel_checks: 0,
         ruled_out: 0,
     };
-    for (&name, &version) in packages {
+    for (&name, &Installed { version, origin }) in packages {
         let sources = index.remove(name).unwrap_or_default();
-        let kernel = kernel.filter(|_| kernel::supported(name));
+        let fixes = if profile
+            .reviewed
+            .is_some_and(|source| (source.applies_to)(origin))
+        {
+            sources.fixes
+        } else {
+            Vec::new()
+        };
+        let kernel = kernel.filter(|_| profile.supports_kernel(name));
         let upstream = !sources.bundled.is_empty() || !sources.curl.is_empty() || kernel.is_some();
         let mut pkg = Package {
             name,
             version,
-            arch: !sources.arch.is_empty(),
+            origin,
+            fixed: vec![],
+            tracked: !sources.tracker.is_empty() || !fixes.is_empty(),
             upstream,
             unparsed: false,
             beyond_kernel_data: false,
@@ -224,13 +266,16 @@ pub fn scan<'a>(
             review: vec![],
         };
 
-        // Resolve each CVE separately. A multi-issue AVG may include a mix of
+        // Resolve each CVE separately. A multi-issue group may include a mix of
         // ruled-out, actionable and still-inconclusive issues.
         let mut issues: BTreeMap<&str, Evidence> = BTreeMap::new();
-        for group in sources.arch {
-            let finding = group.finding(version);
+        for group in sources.tracker {
+            let finding = group.finding(version, compare);
             for id in &group.issues {
-                issues.entry(id).or_default().add_arch(group, finding);
+                issues
+                    .entry(id)
+                    .or_default()
+                    .add_tracker(group, finding, compare);
             }
         }
         if upstream {
@@ -277,14 +322,26 @@ pub fn scan<'a>(
             }
         }
 
+        // A reviewed build documents only that exact package revision.
+        // Never infer that intermediate, later or repackaged versions share a fix.
+        for fix in fixes {
+            if version == fix.affected {
+                issues.entry(&fix.cve).or_default().reviewed = Some(fix);
+            } else if version == fix.fixed {
+                issues.remove(fix.cve.as_str());
+                pkg.fixed.push(fix);
+            }
+        }
+
         // Reunite issues that share the same source and disposition for display.
         let mut details = BTreeMap::new();
         for (id, evidence) in issues {
-            let Some(reason) = evidence.resolve(&mut pkg.ruled_out) else {
+            let Some(reason) = evidence.resolve(&mut pkg.ruled_out, compare) else {
                 continue;
             };
             let key = match &reason {
-                Reason::Arch(g) => (0, g.name.as_str(), ""),
+                Reason::Distribution(g) => (0, g.name.as_str(), ""),
+                Reason::Reviewed(fix) => (0, fix.cve.as_str(), ""),
                 Reason::Upstream(a, _) => (1, a.issues[0].as_str(), ""),
                 // One entry holds all kernel matches of each kind, listed first.
                 Reason::Kernel(..) => (1, "", ""),
@@ -294,7 +351,7 @@ pub fn scan<'a>(
                     (3, g.name.as_str(), a.issues[0].as_str())
                 }
                 Reason::Conflict(g, Outside::Kernel(id)) => (3, g.name.as_str(), *id),
-                Reason::ArchConflict(g, other) => (4, g.name.as_str(), other.name.as_str()),
+                Reason::TrackerConflict(g, other) => (4, g.name.as_str(), other.name.as_str()),
                 Reason::UpstreamConflict(a, b) => (5, a.issues[0].as_str(), b.issues[0].as_str()),
                 Reason::UnknownStart(a) => (6, a.issues[0].as_str(), ""),
             };
@@ -309,9 +366,10 @@ pub fn scan<'a>(
         }
         for detail in details.into_values() {
             match detail.reason {
-                Reason::Arch(_) | Reason::Upstream(..) | Reason::Kernel(..) => {
-                    pkg.matches.push(detail)
-                }
+                Reason::Distribution(_)
+                | Reason::Reviewed(_)
+                | Reason::Upstream(..)
+                | Reason::Kernel(..) => pkg.matches.push(detail),
                 _ => pkg.review.push(detail),
             }
         }

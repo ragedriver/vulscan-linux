@@ -1,0 +1,50 @@
+[
+  {
+    "package": "glibc",
+    "affected": "2.42+r47+ga1d3294a5bed-2",
+    "fixed": "2.42+r50+g453e6b8dbab-2",
+    "cve": "CVE-2026-0861",
+    "summary": "Integer overflow in aligned memory allocation",
+    "source": "https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/c75d6d3761a0e39922e5a1628c2186c359f44a1c"
+  },
+  {
+    "package": "lib32-glibc",
+    "affected": "2.42+r47+ga1d3294a5bed-2",
+    "fixed": "2.42+r50+g453e6b8dbab-2",
+    "cve": "CVE-2026-0861",
+    "summary": "Integer overflow in aligned memory allocation",
+    "source": "https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/c75d6d3761a0e39922e5a1628c2186c359f44a1c"
+  },
+  {
+    "package": "glibc",
+    "affected": "2.42+r47+ga1d3294a5bed-2",
+    "fixed": "2.42+r50+g453e6b8dbab-2",
+    "cve": "CVE-2026-0915",
+    "summary": "Possible disclosure of stack data to a DNS resolver",
+    "source": "https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/c75d6d3761a0e39922e5a1628c2186c359f44a1c"
+  },
+  {
+    "package": "lib32-glibc",
+    "affected": "2.42+r47+ga1d3294a5bed-2",
+    "fixed": "2.42+r50+g453e6b8dbab-2",
+    "cve": "CVE-2026-0915",
+    "summary": "Possible disclosure of stack data to a DNS resolver",
+    "source": "https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/c75d6d3761a0e39922e5a1628c2186c359f44a1c"
+  },
+  {
+    "package": "glibc",
+    "affected": "2.42+r50+g453e6b8dbab-2",
+    "fixed": "2.42+r51+gcbf39c26b258-2",
+    "cve": "CVE-2025-15281",
+    "summary": "Uninitialized memory returned by wordexp",
+    "source": "https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/22aad20347b040206e5cb0c0d65c43caabb7f02e"
+  },
+  {
+    "package": "lib32-glibc",
+    "affected": "2.42+r50+g453e6b8dbab-2",
+    "fixed": "2.42+r51+gcbf39c26b258-2",
+    "cve": "CVE-2025-15281",
+    "summary": "Uninitialized memory returned by wordexp",
+    "source": "https://github.com/CachyOS/CachyOS-PKGBUILDS/commit/22aad20347b040206e5cb0c0d65c43caabb7f02e"
+  }
+]

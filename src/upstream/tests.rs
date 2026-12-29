@@ -145,3 +145,27 @@ fn an_upper_bound_alone_only_rules_out() {
     assert!(matches!(a.assess("cpio", "2.13"), Assessment::Unknown));
     assert!(matches!(a.assess("cpio", "2.15"), Assessment::Outside));
 }
+
+#[test]
+fn cachyos_kernels_use_only_known_numeric_stable_releases() {
+    for name in [
+        "linux-cachyos",
+        "linux-cachyos-lts",
+        "linux-cachyos-gcc",
+        "linux-cachyos-hardened",
+    ] {
+        assert_eq!(release(name, "1:6.18.69-1.1").as_deref(), Some("6.18.69"));
+        assert_eq!(release(name, "7.4.0-6").as_deref(), Some("7.4.0"));
+        for version in [
+            "7-1",
+            "7.4.0.1-2",
+            "7.4.0.arch1-1",
+            "7.4rc1-1",
+            "7.4.0+dev-1",
+            "7.4.0.r3-2",
+            "7.4.0-foo",
+        ] {
+            assert_eq!(release(name, version), None, "{name} {version}");
+        }
+    }
+}

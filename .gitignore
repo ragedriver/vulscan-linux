@@ -11,3 +11,5 @@ PROGRESS.md
 # Unused logo concepts
 assets/logos/01-scan-v.png
 assets/logos/02-package-scan.png
+
+*.code-workspace

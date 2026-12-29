@@ -1,5 +1,37 @@
 # Vulscan changelog
 
+## v0.3.1
+
+### Added
+
+- `vulscan start` now recognizes CachyOS. It checks upstream advisories and
+  [reviewed CachyOS builds](data/README.md#cachyos) without contacting
+  the Arch Security Tracker.
+- CachyOS reports show the repository recorded by `pacman -Qi` and count
+  packages by origin. Missing repository information limits a package to
+  upstream checks.
+- Six reviewed records cover three CVEs in specific builds of `glibc` and
+  `lib32-glibc`. Both report modes flag the limited distribution coverage.
+- On CachyOS, upstream kernel checks also cover `linux-cachyos`,
+  `linux-cachyos-lts`, `linux-cachyos-gcc` and `linux-cachyos-hardened`.
+  The report calls out the need to verify downstream patches and backports.
+
+## v0.3.0
+
+### Added
+
+- `vulscan start` reads the distribution ID from `os-release` and selects a
+  profile for package inventory and advisory sources. Arch Linux is the
+  first supported profile.
+- Reports identify the detected distribution alongside the advisory sources.
+
+### Changed
+
+- Scans now stop with exit code `1` before running `pacman` or `curl` if
+  Vulscan cannot identify the distribution or find a supported profile.
+  Arch derivatives such as CachyOS no longer receive Arch results just
+  because they use `pacman`.
+
 ## v0.2.1
 
 ### Added

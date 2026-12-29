@@ -1,14 +1,28 @@
 use super::*;
-use crate::{arch, kernel, report};
+use crate::{arch, distro::ARCH, inventory::pacman, kernel, report};
+
+fn inventory<'a, const N: usize>(rows: [(&'a str, &'a str); N]) -> Packages<'a> {
+    rows.into_iter()
+        .map(|(name, version)| {
+            (
+                name,
+                Installed {
+                    version,
+                    origin: Origin::Unknown,
+                },
+            )
+        })
+        .collect()
+}
 
 // Most tests cover sources other than the kernel feed.
 fn scan<'a>(
-    packages: &BTreeMap<&'a str, &'a str>,
+    packages: &Packages<'a>,
     groups: &'a [Group],
     bundled: &'a [Advisory],
     curl: &'a [Advisory],
 ) -> Scan<'a> {
-    super::scan(packages, groups, bundled, curl, None)
+    super::scan(&ARCH, packages, groups, &[], bundled, curl, None)
 }
 
 fn arch_group() -> Group {
@@ -40,7 +54,7 @@ fn render(scan: &Scan, only: bool, color: bool) -> String {
 
 #[test]
 fn mixed_group_filters_per_cve_preserves_unknowns_and_deduplicates() {
-    let packages = arch::packages(
+    let packages = pacman::packages(
         b"package 1:2.2-1\nsplit 1:2.2-1\nupstream-only 2.4-1\npackage-git 1:2.3-1\n",
     )
     .unwrap();
@@ -73,9 +87,9 @@ fn mixed_group_filters_per_cve_preserves_unknowns_and_deduplicates() {
 
 #[test]
 fn backports_and_not_affected_take_priority_over_vendor_versions() {
-    let packages = arch::packages(b"package 1:2.1-2\n").unwrap();
+    let packages = pacman::packages(b"package 1:2.1-2\n").unwrap();
     let mut g = arch_group();
-    g.status = arch::Status::Fixed;
+    g.status = Status::Fixed;
     g.fixed = Some("1:2.1-2".into());
     assert!(
         scan(&packages, &[g], &vendor(), &[]).packages[0]
@@ -83,7 +97,7 @@ fn backports_and_not_affected_take_priority_over_vendor_versions() {
             .is_empty()
     );
     let mut g = arch_group();
-    g.status = arch::Status::NotAffected;
+    g.status = Status::NotAffected;
     assert!(
         scan(&packages, &[g], &vendor(), &[]).packages[0]
             .matches
@@ -93,7 +107,7 @@ fn backports_and_not_affected_take_priority_over_vendor_versions() {
 
 #[test]
 fn positive_vendor_range_can_precede_arch_observation() {
-    let packages = arch::packages(b"package 1:2.0-1\n").unwrap();
+    let packages = pacman::packages(b"package 1:2.0-1\n").unwrap();
     let report = render(
         &scan(&packages, &[arch_group()], &vendor(), &[]),
         true,
@@ -107,13 +121,13 @@ fn positive_vendor_range_can_precede_arch_observation() {
 
 #[test]
 fn conflicting_bounds_are_visible_and_ambiguous_suffixes_cannot_suppress() {
-    let packages = arch::packages(b"package 1:2.2-1\n").unwrap();
+    let packages = pacman::packages(b"package 1:2.2-1\n").unwrap();
     let mut g = arch_group();
     g.affected = "1:2.2-1".into();
     let report = render(&scan(&packages, &[g], &vendor(), &[]), false, false);
     assert!(report.contains("Conflicting sources"));
     assert!(report.contains("CVE-2026-1000"));
-    let packages = arch::packages(b"package 1:2.2+r1-1\n").unwrap();
+    let packages = pacman::packages(b"package 1:2.2+r1-1\n").unwrap();
     let report = render(
         &scan(&packages, &[arch_group()], &vendor(), &[]),
         false,
@@ -126,7 +140,7 @@ fn conflicting_bounds_are_visible_and_ambiguous_suffixes_cannot_suppress() {
 
 #[test]
 fn widths_follow_long_fields_and_only_severity_is_colored() {
-    let packages = arch::packages(
+    let packages = pacman::packages(
         b"package 1:2.1-1\nunusually-long-example-package-name 1:2026.1.5+g987654321abcd-1\n",
     )
     .unwrap();
@@ -158,12 +172,12 @@ fn widths_follow_long_fields_and_only_severity_is_colored() {
 
 #[test]
 fn lists_large_groups_once_and_handles_arch_regressions() {
-    let packages = arch::packages(b"package 1:2.1-1\nsplit 1:2.1-1\n").unwrap();
+    let packages = pacman::packages(b"package 1:2.1-1\nsplit 1:2.1-1\n").unwrap();
     let mut current = arch_group();
     current.issues = (1000..1108).map(|id| format!("CVE-2026-{id}")).collect();
     let mut previous = arch_group();
     previous.name = "AVG-999".into();
-    previous.status = arch::Status::Fixed;
+    previous.status = Status::Fixed;
     previous.affected = "1:2.0-1".into();
     previous.fixed = Some("1:2.0-3".into());
     let report = render(
@@ -199,7 +213,7 @@ fn pypi_bounds_include_last_affected_only_and_ignore_unrelated_package_names() {
         ("2.2.0-3", true),
         ("2.2.1-1", false),
     ] {
-        let packages = BTreeMap::from([("python-foo", version), ("python-foo-git", version)]);
+        let packages = inventory([("python-foo", version), ("python-foo-git", version)]);
         let s = scan(&packages, &[], &records, &[]);
         assert_eq!(!s.packages[0].matches.is_empty(), expected);
         assert!(s.packages[1].matches.is_empty());
@@ -211,7 +225,7 @@ fn pypi_bounds_include_last_affected_only_and_ignore_unrelated_package_names() {
 
 #[test]
 fn unknown_introduction_alone_is_reported_for_review() {
-    let packages = arch::packages(b"package 1:2.0-1\n").unwrap();
+    let packages = pacman::packages(b"package 1:2.0-1\n").unwrap();
     let rows = vendor();
     for groups in [vec![], vec![arch_group()]] {
         let scan = scan(&packages, &groups, &rows[..1], &[]);
@@ -226,8 +240,8 @@ fn unknown_introduction_alone_is_reported_for_review() {
 
 #[test]
 fn contradictory_arch_groups_are_inconclusive_regardless_of_order() {
-    let packages = arch::packages(b"package 1:2.1-1\n").unwrap();
-    for status in [arch::Status::NotAffected, arch::Status::Fixed] {
+    let packages = pacman::packages(b"package 1:2.1-1\n").unwrap();
+    for status in [Status::NotAffected, Status::Fixed] {
         let mut negative = arch_group();
         negative.name = "AVG-777".into();
         negative.affected = "1:2.0-1".into();
@@ -236,7 +250,7 @@ fn contradictory_arch_groups_are_inconclusive_regardless_of_order() {
         let mut positive = arch_group();
         positive.affected = "1:2.0-2".into();
         positive.fixed = Some("1:2.2-1".into());
-        positive.status = arch::Status::Fixed;
+        positive.status = Status::Fixed;
         let mut groups = [positive, negative];
         for _ in 0..2 {
             let scan = scan(&packages, &groups, &[], &[]);
@@ -262,7 +276,7 @@ fn upstream_disagreement_is_inconclusive_and_unknown_does_not_override_evidence(
             ("2.2-1", false, true),  // outside and inside
             ("1.9-1", false, false), // unknown and outside
         ] {
-            let input = BTreeMap::from([("package", v)]);
+            let input = inventory([("package", v)]);
             let scan = scan(&input, &[], first, second);
             let report = render(&scan, false, false);
             assert_eq!(report.contains("Conflicting sources"), conflict);
@@ -297,9 +311,9 @@ fn linux_group(status: &str, affected: &str, fixed: &str) -> Group {
 fn kernel_matches_are_grouped_per_package_and_counted_per_cve() {
     let feed = kernel::parse(KERNEL).unwrap();
     let packages =
-        arch::packages(b"linux 7.3.arch1-1\nlinux-lts 6.18.71-2\nlinux-zen 6.18.71.zen1-1\n")
+        pacman::packages(b"linux 7.3.arch1-1\nlinux-lts 6.18.71-2\nlinux-zen 6.18.71.zen1-1\n")
             .unwrap();
-    let s = super::scan(&packages, &[], &[], &[], Some(&feed));
+    let s = super::scan(&ARCH, &packages, &[], &[], &[], &[], Some(&feed));
     let ids: Vec<_> = s.packages[0].matches[0].issues.clone();
     assert_eq!(ids, ["CVE-2026-1000", "CVE-2026-1002"]);
     assert_eq!(s.packages[1].matches[0].issues.len(), 3);
@@ -331,7 +345,7 @@ fn kernel_matches_are_grouped_per_package_and_counted_per_cve() {
 #[test]
 fn arch_decisions_override_kernel_ranges() {
     let feed = kernel::parse(KERNEL).unwrap();
-    let packages = arch::packages(b"linux 7.3.9.arch1-2\n").unwrap();
+    let packages = pacman::packages(b"linux 7.3.9.arch1-2\n").unwrap();
     for (status, affected, fixed, matches, review) in [
         ("Fixed", "7.3.9.arch1-1", r#""7.3.9.arch1-2""#, 0, 0),
         ("Not affected", "7.3.9.arch1-1", "null", 0, 0),
@@ -340,7 +354,7 @@ fn arch_decisions_override_kernel_ranges() {
         ("Unknown", "7.3.8.arch1-1", "null", 1, 0),
     ] {
         let groups = [linux_group(status, affected, fixed)];
-        let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+        let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
         let p = &s.packages[0];
         assert_eq!((p.matches.len(), p.review.len()), (matches, review));
         assert_eq!(s.kernel_checks, 2);
@@ -357,15 +371,15 @@ fn arch_decisions_override_kernel_ranges() {
 #[test]
 fn kernel_ranges_rule_out_stale_warnings_and_expose_conflicts() {
     let feed = kernel::parse(KERNEL).unwrap();
-    let packages = arch::packages(b"linux 7.3.11.arch1-2\n").unwrap();
+    let packages = pacman::packages(b"linux 7.3.11.arch1-2\n").unwrap();
     let stale = [linux_group("Vulnerable", "6.1.arch1-1", "null")];
-    let s = super::scan(&packages, &stale, &[], &[], Some(&feed));
+    let s = super::scan(&ARCH, &packages, &stale, &[], &[], &[], Some(&feed));
     assert_eq!(s.ruled_out, 2);
     assert!(s.packages[0].matches.is_empty() && s.packages[0].review.is_empty());
     assert!(render(&s, false, false).contains("0 curl | 2 kernel"));
 
     let current = [linux_group("Vulnerable", "7.3.11.arch1-2", "null")];
-    let s = super::scan(&packages, &current, &[], &[], Some(&feed));
+    let s = super::scan(&ARCH, &packages, &current, &[], &[], &[], Some(&feed));
     let report = render(&s, false, false);
     assert!(s.packages[0].matches.is_empty());
     assert!(
@@ -382,8 +396,8 @@ fn kernel_ranges_rule_out_stale_warnings_and_expose_conflicts() {
         let mut stale = linux_group("Vulnerable", "6.1.arch1-1", "null");
         stale.packages = vec![name.into()];
         let groups = [stale];
-        let packages = BTreeMap::from([(name, version)]);
-        let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+        let packages = inventory([(name, version)]);
+        let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
         assert!(s.packages[0].unparsed && s.packages[0].matches.is_empty());
         assert_eq!(s.packages[0].review[0].issues.len(), 2, "{version}");
         assert_eq!((s.ruled_out, s.kernel_checks), (0, 0));
@@ -408,8 +422,8 @@ fn kernel_feed_replaces_a_reviewed_bound_without_a_conflict() {
         ("7.2.arch1-1", 2),
         ("7.3.11.arch1-1", 0),
     ] {
-        let packages = BTreeMap::from([("linux", version)]);
-        let s = super::scan(&packages, &[], &rows, &[], Some(&feed));
+        let packages = inventory([("linux", version)]);
+        let s = super::scan(&ARCH, &packages, &[], &[], &rows, &[], Some(&feed));
         let p = &s.packages[0];
         assert_eq!(p.matches.len(), usize::from(grouped > 0), "{version}");
         assert_eq!(p.matches.first().map_or(0, |d| d.issues.len()), grouped);
@@ -431,8 +445,8 @@ fn bundled_kernel_ranges_keep_unfixed_tracker_warnings() {
     let feed = kernel::bundled().unwrap();
     // Fixed only on the 7.2 branch, so 7.3 has no recorded fix.
     let groups = [tracked("linux", "7.3.4.arch1-1", "CVE-2026-98941")];
-    let packages = BTreeMap::from([("linux", "7.3.11.arch1-1")]);
-    let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+    let packages = inventory([("linux", "7.3.11.arch1-1")]);
+    let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
     assert_eq!(s.ruled_out, 0);
     let review = &s.packages[0].review;
     assert!(
@@ -443,8 +457,8 @@ fn bundled_kernel_ranges_keep_unfixed_tracker_warnings() {
 
     // Unfixed on the 7.1 branch, but fixed later in mainline 7.2.
     let groups = [tracked("linux", "7.1.5.arch1-1", "CVE-2026-93288")];
-    let packages = BTreeMap::from([("linux", "7.1.13.arch1-1")]);
-    let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+    let packages = inventory([("linux", "7.1.13.arch1-1")]);
+    let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
     assert_eq!(s.ruled_out, 0);
     let matches = &s.packages[0].matches;
     assert!(matches.iter().any(|d| d.issues.contains(&"CVE-2026-93288")));
@@ -460,8 +474,8 @@ CVE-2026-1002 C 7.0-7.3.11
 ",
     )
     .unwrap();
-    let packages = BTreeMap::from([("linux", "7.3.10.arch1-1")]);
-    let s = super::scan(&packages, &[], &[], &[], Some(&feed));
+    let packages = inventory([("linux", "7.3.10.arch1-1")]);
+    let s = super::scan(&ARCH, &packages, &[], &[], &[], &[], Some(&feed));
     let p = &s.packages[0];
     assert_eq!((p.matches.len(), p.review.len()), (1, 1));
     assert_eq!(p.matches[0].issues, ["CVE-2026-1002"]);
@@ -475,10 +489,10 @@ CVE-2026-1002 C 7.0-7.3.11
 
     // An Arch decision still settles an open range.
     let mut group = tracked("linux", "7.3.9.arch1-1", "CVE-2026-1001");
-    group.status = arch::Status::Fixed;
+    group.status = Status::Fixed;
     group.fixed = Some("7.3.10.arch1-1".into());
     let groups = [group];
-    let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+    let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
     assert_eq!(s.packages[0].review[0].issues, ["CVE-2026-1000"]);
 }
 
@@ -486,8 +500,8 @@ CVE-2026-1002 C 7.0-7.3.11
 fn releases_newer_than_the_kernel_data_never_look_clean() {
     let feed = kernel::parse(KERNEL).unwrap();
     for (name, version) in [("linux", "8.0.1.arch1-1"), ("linux-lts", "8.0-1")] {
-        let packages = BTreeMap::from([(name, version)]);
-        let s = super::scan(&packages, &[], &[], &[], Some(&feed));
+        let packages = inventory([(name, version)]);
+        let s = super::scan(&ARCH, &packages, &[], &[], &[], &[], Some(&feed));
         let notice = format!(
             "Kernel check incomplete: {name} {version} is newer than the bundled kernel data."
         );
@@ -497,15 +511,15 @@ fn releases_newer_than_the_kernel_data_never_look_clean() {
         assert!(render(&s, false, false).contains("newer than kernel data"));
 
         let groups = [tracked(name, "6.1-1", "CVE-2026-1000")];
-        let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+        let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
         assert_eq!((s.ruled_out, s.kernel_checks), (0, 0));
         assert_eq!(s.packages[0].review[0].issues, ["CVE-2026-1000"]);
     }
     // A later point release gets the notice, but known fixes still rule out old flaws.
     let groups = [tracked("linux", "6.1-1", "CVE-2026-1000")];
     for (version, notice) in [("7.3.12.arch1-1", true), ("7.3.10.arch1-1", false)] {
-        let packages = BTreeMap::from([("linux", version)]);
-        let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+        let packages = inventory([("linux", version)]);
+        let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
         assert_eq!(s.ruled_out, 1);
         for only in [false, true] {
             let report = render(&s, only, false);
@@ -517,12 +531,12 @@ fn releases_newer_than_the_kernel_data_never_look_clean() {
 #[test]
 fn only_tracked_cves_count_as_kernel_checks() {
     let feed = kernel::parse(KERNEL).unwrap();
-    let packages = BTreeMap::from([("linux", "7.3.9.arch1-1")]);
-    let s = super::scan(&packages, &[], &[], &[], Some(&feed));
+    let packages = inventory([("linux", "7.3.9.arch1-1")]);
+    let s = super::scan(&ARCH, &packages, &[], &[], &[], &[], Some(&feed));
     assert_eq!(s.packages[0].matches[0].issues.len(), 2);
     assert_eq!(s.kernel_checks, 0);
     let groups = [tracked("linux", "7.3.8.arch1-1", "CVE-2026-1002")];
-    let s = super::scan(&packages, &groups, &[], &[], Some(&feed));
+    let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
     assert_eq!(s.kernel_checks, 1);
 }
 
@@ -539,8 +553,8 @@ fn kernel_entries_cap_ids_and_describe_series_fixes() {
         }
         text += "CVE-2026-9000 H 5.0-5.0.1\n";
         let feed = kernel::parse(&text).unwrap();
-        let packages = BTreeMap::from([("linux-lts", "6.18.70-1")]);
-        let s = super::scan(&packages, &[], &[], &[], Some(&feed));
+        let packages = inventory([("linux-lts", "6.18.70-1")]);
+        let s = super::scan(&ARCH, &packages, &[], &[], &[], &[], Some(&feed));
         let report = render(&s, true, false);
         assert_eq!(report.matches("CVE-2026-").count(), 12);
         assert_eq!(report.contains(" more\n"), more.is_some());
@@ -557,10 +571,157 @@ fn kernel_entry_says_when_no_release_clears_every_cve() {
     let feed =
         kernel::parse("# 2026-12-24\nCVE-2026-1000 H 5.4-7.1.4 7.2-\nCVE-2026-1001 U 7.0-7.3.1\n")
             .unwrap();
-    let packages = BTreeMap::from([("linux", "7.1.3.arch1-1")]);
-    let s = super::scan(&packages, &[], &[], &[], Some(&feed));
+    let packages = inventory([("linux", "7.1.3.arch1-1")]);
+    let s = super::scan(&ARCH, &packages, &[], &[], &[], &[], Some(&feed));
     let report = render(&s, true, false);
     assert!(report.contains("No release clears every listed CVE. 7.3.1 clears all but 1"));
     assert!(!report.contains("First release clear"));
     assert!(report.contains("Same release series: 7.1.4 clears 1, 1 without a listed fix"));
+}
+
+#[test]
+fn disabled_tracker_cannot_suppress_upstream_matches() {
+    let profile = Profile {
+        tracker: None,
+        ..ARCH
+    };
+    let input = inventory([("package", "1:2.1-2")]);
+    let mut g = arch_group();
+    g.status = Status::NotAffected;
+    let groups = [g];
+    let vendor = vendor();
+    let scan = super::scan(&profile, &input, &groups, &[], &vendor, &[], None);
+    assert!(!scan.packages[0].tracked);
+    assert_eq!(scan.bundled_checks, 0);
+    assert!(render(&scan, true, false).contains("CVE-2026-1001"));
+}
+
+#[test]
+fn disabling_kernel_checks_also_excludes_reviewed_linux_bounds() {
+    let profile = Profile {
+        kernels: &[],
+        ..ARCH
+    };
+    let input = inventory([("linux", "5.14.arch1-1"), ("pam", "1.7.0-2")]);
+    let bundled = upstream::bundled().unwrap();
+    let feed = kernel::parse(KERNEL).unwrap();
+    let scan = super::scan(&profile, &input, &[], &[], &bundled, &[], Some(&feed));
+    assert!(scan.kernel.is_none());
+    assert!(!scan.packages[0].upstream);
+    assert!(scan.packages[1].upstream);
+    let report = render(&scan, false, false);
+    assert!(!report.contains("CVE-2021-43976"));
+    assert!(report.contains("CVE-2025-6020"));
+}
+
+#[test]
+fn cachyos_requires_an_exact_custom_repository_build_for_each_cve() {
+    use crate::{cachyos, distro::CACHYOS};
+    let fixes = cachyos::bundled().unwrap();
+    for origin in [
+        Origin::CachyOS("cachyos"),
+        Origin::CachyOS("cachyos-v4"),
+        Origin::CachyOSRebuild("cachyos-core-v3"),
+        Origin::CachyOSRebuild("cachyos-extra-znver4"),
+        Origin::Arch("core"),
+        Origin::ThirdParty("cachyos-experimental"),
+        Origin::Unknown,
+    ] {
+        let custom = matches!(origin, Origin::CachyOS(_));
+        for (version, affected, fixed) in [
+            ("2.42+r47+ga1d3294a5bed-2", 2, 0),
+            ("2.42+r47+ga1d3294a5bed-2.1", 0, 0),
+            ("2.42+r50+g453e6b8dbab-2", 1, 2),
+            ("2.42+r51+gcbf39c26b258-2", 0, 1),
+            ("1:2.42+r51+gcbf39c26b258-2", 0, 0),
+            ("2.42+r51+gcbf39c26b258-3", 0, 0),
+        ] {
+            let packages = BTreeMap::from([("glibc", Installed { version, origin })]);
+            let scan = super::scan(&CACHYOS, &packages, &[], &fixes, &[], &[], None);
+            let pkg = &scan.packages[0];
+            assert_eq!(pkg.tracked, custom);
+            assert_eq!(pkg.matches.len(), if custom { affected } else { 0 });
+            assert_eq!(pkg.fixed.len(), if custom { fixed } else { 0 });
+            if custom && affected + fixed == 0 {
+                assert!(render(&scan, false, false).contains("no exact reviewed build match"));
+            }
+            if custom && affected == 1 {
+                assert_eq!(pkg.matches[0].issues, ["CVE-2025-15281"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_reviewed_fix_suppresses_only_its_own_cve_and_only_on_the_right_profile() {
+    use crate::distro::CACHYOS;
+    let fixes = [Fix {
+        package: "package".into(),
+        affected: "2.0-1".into(),
+        fixed: "2.1-1".into(),
+        cve: "CVE-2026-1001".into(),
+        summary: "Example fix".into(),
+        source: "https://example.org/fix".into(),
+    }];
+    let vendor = vendor();
+    let mut group = arch_group();
+    group.status = Status::NotAffected;
+    let groups = [group];
+    for (origin, version, applies) in [
+        (Origin::CachyOS("cachyos-v3"), "2.1-1", true),
+        (Origin::CachyOS("cachyos-v3"), "2.1-2", false),
+        (Origin::Unknown, "2.1-1", false),
+        (Origin::Arch("extra"), "2.1-1", false),
+        (Origin::CachyOSRebuild("cachyos-extra-v4"), "2.1-1", false),
+    ] {
+        let input = BTreeMap::from([("package", Installed { version, origin })]);
+        let scan = super::scan(&CACHYOS, &input, &groups, &fixes, &vendor, &[], None);
+        let pkg = &scan.packages[0];
+        assert_eq!(pkg.review[0].issues, ["CVE-2026-1000"]);
+        assert_eq!(pkg.matches.is_empty(), applies);
+        assert_eq!(pkg.fixed.len(), usize::from(applies));
+        let arch = super::scan(&ARCH, &input, &[], &fixes, &vendor, &[], None);
+        assert_eq!(arch.packages[0].matches[0].issues, ["CVE-2026-1001"]);
+    }
+}
+
+#[test]
+fn cachyos_kernel_allowlist_excludes_companions_and_development_versions() {
+    use crate::distro::CACHYOS;
+    let feed = kernel::parse(KERNEL).unwrap();
+    for name in [
+        "linux",
+        "linux-lts",
+        "linux-cachyos",
+        "linux-cachyos-lts",
+        "linux-cachyos-gcc",
+        "linux-cachyos-hardened",
+    ] {
+        let input = inventory([(name, "7.3.9-2")]);
+        let scan = super::scan(&CACHYOS, &input, &[], &[], &[], &[], Some(&feed));
+        assert_eq!(scan.packages[0].matches.len(), 1, "{name}");
+        let report = render(&scan, true, false);
+        assert!(report.contains("[Upstream kernel match]"));
+        let input = inventory([(name, "999.1.1-1")]);
+        let scan = super::scan(&CACHYOS, &input, &[], &[], &[], &[], Some(&feed));
+        assert!(render(&scan, true, false).contains("Kernel check incomplete"));
+    }
+    for name in [
+        "linux-cachyos-headers",
+        "linux-cachyos-lts-headers",
+        "linux-cachyos-nvidia-open",
+        "linux-cachyos-gcc-zfs",
+        "linux-cachyos-rc",
+        "linux-cachyos-bore",
+    ] {
+        let input = inventory([(name, "7.3.9-2")]);
+        let scan = super::scan(&CACHYOS, &input, &[], &[], &[], &[], Some(&feed));
+        assert!(!scan.packages[0].upstream, "{name}");
+    }
+    for version in ["7.3.9rc1-1", "7.3.9.r10-1", "7.3.9.arch1-1"] {
+        let input = inventory([("linux-cachyos", version)]);
+        let scan = super::scan(&CACHYOS, &input, &[], &[], &[], &[], Some(&feed));
+        assert!(scan.packages[0].matches.is_empty());
+        assert!(render(&scan, true, false).contains("Upstream comparison skipped"));
+    }
 }
