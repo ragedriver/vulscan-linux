@@ -4,11 +4,71 @@ use std::io::{self, Write};
 use crate::distro::Profile;
 use crate::inventory::Origin;
 use crate::kernel::{self, Feed, Release, Severity};
+use crate::kev::{self, Catalog};
 use crate::scan::{Detail, Outside, Package, Reason, Scan};
 use crate::upstream::End;
 
 const SNAPSHOT: &str = include_str!("../data/snapshot-date.txt");
 const KERNEL_IDS_SHOWN: usize = 12;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum View {
+    All,
+    Vulnerable,
+    Exploited,
+}
+
+#[derive(Clone, Copy)]
+struct Format<'a> {
+    profile: &'a Profile,
+    catalog: Option<&'a Catalog>,
+    view: View,
+    color: bool,
+}
+
+impl Format<'_> {
+    fn listed(self, id: &str) -> bool {
+        self.catalog.is_some_and(|c| c.added(id).is_some())
+    }
+}
+
+#[derive(Default)]
+struct Totals<'a> {
+    packages: usize,
+    ids: HashSet<&'a str>,
+    listed_packages: usize,
+    listed_ids: HashSet<&'a str>,
+    listed_pairs: usize,
+}
+
+impl<'a> Totals<'a> {
+    // Resolution already deduplicates each package's CVEs. Count before
+    // filtering the view so every mode has the same inventory-wide summary.
+    fn add(&mut self, details: &[Detail<'a>], format: Format) -> bool {
+        self.packages += usize::from(!details.is_empty());
+        let before = self.listed_pairs;
+        for &id in details.iter().flat_map(|d| &d.issues) {
+            self.ids.insert(id);
+            if format.listed(id) {
+                self.listed_ids.insert(id);
+                self.listed_pairs += 1;
+            }
+        }
+        let listed = self.listed_pairs > before;
+        self.listed_packages += usize::from(listed);
+        listed
+    }
+
+    fn kev(&self, out: &mut impl Write, label: &str) -> io::Result<()> {
+        writeln!(
+            out,
+            "CISA KEV {label}: {} | {} | {}",
+            count(self.listed_packages, "package"),
+            count(self.listed_ids.len(), "unique CVE"),
+            count(self.listed_pairs, "package-CVE pair")
+        )
+    }
+}
 
 fn count(n: usize, noun: &str) -> String {
     let suffix = if n == 1 { "" } else { "s" };
@@ -36,9 +96,22 @@ fn title(
     }
 }
 
-fn ids(out: &mut impl Write, ids: &[&str]) -> io::Result<()> {
-    for ids in ids.chunks(4) {
-        writeln!(out, "    {}", ids.join("  "))?;
+fn ids(out: &mut impl Write, ids: &[&str], catalog: Option<&Catalog>) -> io::Result<()> {
+    let mut unlisted = Vec::new();
+    let ids = if let Some(catalog) = catalog {
+        for &id in ids {
+            if let Some(date) = catalog.added(id) {
+                writeln!(out, "    {id} [KEV] added {date}")?;
+            } else {
+                unlisted.push(id);
+            }
+        }
+        &unlisted
+    } else {
+        ids
+    };
+    for chunk in ids.chunks(4) {
+        writeln!(out, "    {}", chunk.join("  "))?;
     }
     Ok(())
 }
@@ -50,9 +123,9 @@ fn kernel_detail(
     feed: &Feed,
     release: Option<Release>,
     issues: &[&str],
-    color: bool,
-    upstream_only: bool,
+    format: Format,
 ) -> io::Result<()> {
+    let upstream_only = format.profile.tracker.is_none();
     let records = feed.select(issues);
     let total = records.len();
     let highest = records.first().map_or(Severity::Unknown, |r| r.severity);
@@ -62,7 +135,7 @@ fn kernel_detail(
         (Some(_), false) => "Kernel match",
     };
     let summary = count(total, "upstream kernel CVE");
-    title(out, label, &format!("{highest:?}"), &summary, color)?;
+    title(out, label, &format!("{highest:?}"), &summary, format.color)?;
     writeln!(
         out,
         "    https://git.kernel.org/pub/scm/linux/security/vulns.git"
@@ -111,19 +184,53 @@ fn kernel_detail(
         "    Matches may involve drivers or features you don't use."
     )?;
     writeln!(out, "    The running kernel may differ until you reboot.")?;
-    let shown: Vec<_> = records
-        .iter()
-        .take(KERNEL_IDS_SHOWN)
-        .map(|r| r.id)
-        .collect();
-    ids(out, &shown)?;
+    // Keep the full severity and fix calculations above. Prioritize KEV
+    // IDs only for display, preserving severity order within each group.
+    let mut shown = Vec::with_capacity(KERNEL_IDS_SHOWN);
+    let mut hidden_listed = 0;
+    if format.catalog.is_some() {
+        for record in &records {
+            if format.listed(record.id) {
+                if shown.len() < KERNEL_IDS_SHOWN {
+                    shown.push(record.id);
+                } else {
+                    hidden_listed += 1;
+                }
+            }
+        }
+    }
+    shown.extend(
+        records
+            .iter()
+            .map(|r| r.id)
+            .filter(|id| !format.listed(id))
+            .take(KERNEL_IDS_SHOWN - shown.len()),
+    );
+    ids(out, &shown, format.catalog)?;
     if total > shown.len() {
-        writeln!(out, "    and {} more", total - shown.len())?;
+        write!(out, "    and {} more", total - shown.len())?;
+        if hidden_listed > 0 {
+            write!(out, " ({hidden_listed} KEV-listed)")?;
+        }
+        writeln!(out)?;
     }
     Ok(())
 }
 
-fn detail(out: &mut impl Write, d: &Detail, color: bool, profile: &Profile) -> io::Result<()> {
+fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
+    let Format { profile, color, .. } = format;
+    let filtered;
+    let issues = if format.view == View::Exploited {
+        filtered = d
+            .issues
+            .iter()
+            .copied()
+            .filter(|id| format.listed(id))
+            .collect::<Vec<_>>();
+        &filtered
+    } else {
+        &d.issues
+    };
     let tracker = profile.tracker;
     match d.reason {
         Reason::Reviewed(fix) => {
@@ -155,17 +262,10 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool, profile: &Profile) -> i
             }
         }
         Reason::Kernel(feed, release) => {
-            return kernel_detail(
-                out,
-                feed,
-                Some(release),
-                &d.issues,
-                color,
-                tracker.is_none(),
-            );
+            return kernel_detail(out, feed, Some(release), issues, format);
         }
         Reason::KernelOpen(feed) => {
-            return kernel_detail(out, feed, None, &d.issues, color, tracker.is_none());
+            return kernel_detail(out, feed, None, issues, format);
         }
         Reason::UnknownStart(a) => {
             title(out, "Inconclusive", &a.severity, &a.summary, color)?;
@@ -214,7 +314,7 @@ fn detail(out: &mut impl Write, d: &Detail, color: bool, profile: &Profile) -> i
             }
         }
     }
-    ids(out, &d.issues)
+    ids(out, issues, format.catalog)
 }
 
 fn columns(
@@ -235,14 +335,21 @@ fn columns(
 fn package_row(
     out: &mut impl Write,
     p: &Package,
-    only: bool,
-    color: bool,
     widths: (usize, usize, Option<usize>),
-    profile: &Profile,
+    format: Format,
 ) -> io::Result<()> {
+    let profile = format.profile;
+    let only = format.view != View::All;
+    let listed = |d: &&Detail| d.issues.iter().any(|id| format.listed(id));
+    let mut matches: Vec<_> = p.matches.iter().collect();
+    if format.view == View::Exploited {
+        matches.retain(listed);
+    } else if format.catalog.is_some() {
+        matches.sort_by_cached_key(|d| !listed(d));
+    }
     columns(out, widths, p.name, p.version, p.origin.repository())?;
-    if !p.matches.is_empty() {
-        writeln!(out, "{} actionable", p.matches.len())?;
+    if !matches.is_empty() {
+        writeln!(out, "{} actionable", matches.len())?;
     } else if !p.review.is_empty() {
         writeln!(out, "{} inconclusive", p.review.len())?;
     } else if !p.tracked && !p.upstream {
@@ -276,22 +383,41 @@ fn package_row(
             )?;
         }
     }
-    for d in &p.matches {
-        detail(out, d, color, profile)?;
+    for d in matches {
+        detail(out, d, format)?;
     }
     if !only && !p.review.is_empty() {
         if !p.matches.is_empty() {
             writeln!(out, "  Inconclusive advisories for this package")?;
         }
         for d in &p.review {
-            detail(out, d, color, profile)?;
+            detail(out, d, format)?;
         }
     }
     Ok(())
 }
 
-pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::Result<()> {
+pub fn write(
+    out: &mut impl Write,
+    scan: &Scan,
+    view: View,
+    color: bool,
+    catalog: Option<&Catalog>,
+) -> io::Result<()> {
     let profile = scan.profile;
+    let catalog = catalog.filter(|_| profile.kev);
+    if view == View::Exploited && catalog.is_none() {
+        return Err(io::Error::other(
+            "--exploited-only requires the CISA KEV catalog",
+        ));
+    }
+    let format = Format {
+        profile,
+        catalog,
+        view,
+        color,
+    };
+    let only = view != View::All;
     let upstream = profile.bundled || profile.curl || scan.kernel.is_some();
     let distribution = profile
         .tracker
@@ -302,9 +428,9 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     let mut unmatched = Vec::new();
     let mut review = Vec::new();
     let mut matches = Vec::new();
-    let mut actionable_ids = HashSet::new();
-    let mut review_ids = HashSet::new();
-    let mut review_packages = 0;
+    let mut priority = Vec::new();
+    let mut actionable = Totals::default();
+    let mut inconclusive = Totals::default();
     let mut tracked = 0;
     let mut combined = 0;
     let mut unparsed = 0;
@@ -331,21 +457,16 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
         tracked += usize::from(p.tracked);
         combined += usize::from(p.tracked || p.upstream);
         unparsed += usize::from(p.unparsed);
-        if !p.review.is_empty() {
-            review_packages += 1;
-        }
+        let listed = actionable.add(&p.matches, format);
+        inconclusive.add(&p.review, format);
         for d in &p.matches {
             if matches!(d.reason, Reason::Distribution(_) | Reason::Reviewed(_)) {
                 distro_count += d.issues.len();
             } else {
                 upstream_count += d.issues.len();
             }
-            actionable_ids.extend(d.issues.iter().copied());
         }
-        for d in &p.review {
-            review_ids.extend(d.issues.iter().copied());
-        }
-        if only && p.matches.is_empty() {
+        if (only && p.matches.is_empty()) || (view == View::Exploited && !listed) {
             continue;
         }
         widths.0 = widths.0.max(p.name.len());
@@ -353,7 +474,9 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
         if let Some(width) = &mut widths.2 {
             *width = (*width).max(p.origin.repository().len());
         }
-        if !p.matches.is_empty() {
+        if listed {
+            priority.push(p);
+        } else if !p.matches.is_empty() {
             matches.push(p);
         } else if !p.review.is_empty() {
             review.push(p);
@@ -362,6 +485,8 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
         }
     }
 
+    priority.append(&mut matches);
+    let matches = priority;
     writeln!(
         out,
         "Vulscan | {} | {}",
@@ -398,6 +523,29 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     if let Some(feed) = scan.kernel {
         writeln!(out, "Bundled kernel CVE snapshot: {}", feed.date)?;
     }
+    if let Some(catalog) = catalog {
+        writeln!(
+            out,
+            "CISA KEV catalog: {} | released {}",
+            catalog.version, catalog.released
+        )?;
+        writeln!(out, "    {}", kev::PAGE)?;
+        writeln!(
+            out,
+            "[KEV] CISA reports exploitation in the wild. Unlisted CVEs may also be exploited."
+        )?;
+        if view == View::Exploited {
+            writeln!(
+                out,
+                "Showing only actionable KEV-listed CVEs. Summary covers the full scan."
+            )?;
+        }
+    } else if profile.kev {
+        writeln!(
+            out,
+            "CISA KEV catalog unavailable. Exploitation status unknown."
+        )?;
+    }
     if upstream {
         writeln!(
             out,
@@ -419,11 +567,16 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
             columns(out, widths, "PACKAGE", "VERSION", "REPOSITORY")?;
             writeln!(out, "RESULT")?;
             for p in rows {
-                package_row(out, p, only, color, widths, profile)?;
+                package_row(out, p, widths, format)?;
             }
         }
     }
-    if matches.is_empty() {
+    if matches.is_empty() && view == View::Exploited {
+        writeln!(
+            out,
+            "\nNo actionable KEV-listed CVEs in the available data."
+        )?;
+    } else if matches.is_empty() {
         writeln!(
             out,
             "\nNo actionable version matches in the available data."
@@ -507,8 +660,8 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     write!(
         out,
         "Actionable: {} | {}\nPackage-CVE matches: ",
-        count(matches.len(), "package"),
-        count(actionable_ids.len(), "unique CVE")
+        count(actionable.packages, "package"),
+        count(actionable.ids.len(), "unique CVE")
     )?;
     if let Some(label) = distribution {
         write!(out, "{distro_count} {label}")?;
@@ -521,8 +674,13 @@ pub fn write(out: &mut impl Write, scan: &Scan, only: bool, color: bool) -> io::
     writeln!(
         out,
         "Inconclusive: {} | {}{}",
-        count(review_packages, "package"),
-        count(review_ids.len(), "unique CVE"),
+        count(inconclusive.packages, "package"),
+        count(inconclusive.ids.len(), "unique CVE"),
         if only { " (details hidden)" } else { "" }
-    )
+    )?;
+    if catalog.is_some() {
+        actionable.kev(out, "actionable")?;
+        inconclusive.kev(out, "inconclusive")?;
+    }
+    Ok(())
 }

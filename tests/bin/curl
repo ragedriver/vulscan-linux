@@ -1,19 +1,38 @@
 #!/bin/sh
-[ "$1" = -q ] || exit 3
+[ "$1" = -q ] && [ "$LC_ALL" = C ] && [ "$#" = 13 ] || exit 3
 for option in --fail '--proto =https' '--connect-timeout 5' '--max-time 30' '--max-filesize 8388608'; do
     case " $* " in *" $option "*) ;; *) echo "missing $option" >&2; exit 6 ;; esac
 done
 for arg do
-    case "$arg" in *extra-git*|*pam*|*1.7.0-2*|*cachyos*|*glibc*|*8.23.0*) exit 4 ;; esac
+    case "$arg" in *extra-git*|*pam*|*1.7.0-2*|*cachyos*|*glibc*|*8.23.0*|*CVE-*) exit 4 ;; esac
 done
 if [ "$CACHYOS" = yes ]; then
-    [ -z "$INFO" ] && [ "$arg" = https://curl.se/docs/vuln.json ] || exit 7
+    [ -z "$INFO" ] && [ "$arg" != https://security.archlinux.org/issues/all.json ] || exit 7
 fi
 if [ "$FAIL" = curl ]; then
     printf '\033[31mnetwork error\n' >&2
     exit 22
 fi
 case "$arg" in
+    https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json)
+        if [ "$FAIL" = kev ]; then
+            printf '\033[31mcatalog download failed\n' >&2
+            exit 22
+        fi
+        if [ "$FAIL" = malformed-kev ]; then
+            printf '%s\n' '{"count": 1, "vulnerabilities": []}'
+            exit 0
+        fi
+        # Synthetic memberships and dates are for display and filtering tests only.
+        printf '%s\n' '{
+            "catalogVersion":"2026.12.30", "dateReleased":"2026-12-30T15:51:05.4745Z",
+            "count":4, "vulnerabilities":[
+                {"cveID":"CVE-2025-6020","dateAdded":"2026-01-02"},
+                {"cveID":"CVE-2020-23922","dateAdded":"2026-01-03"},
+                {"cveID":"CVE-2026-0861","dateAdded":"2026-01-04"},
+                {"cveID":"CVE-2025-15281","dateAdded":"2026-01-05"}
+            ]
+        }' ;;
     https://security.archlinux.org/issues/all.json)
         printf '%s\n' '[{
             "name": "AVG-2901", "packages": ["pam"], "status": "Vulnerable",

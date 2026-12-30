@@ -1,5 +1,26 @@
 # Vulscan changelog
 
+## v0.4.0
+
+### Added
+
+- Arch Linux and CachyOS scans now check resolved CVEs against
+  [CISA's Known Exploited Vulnerabilities catalog](https://www.cisa.gov/known-exploited-vulnerabilities-catalog).
+  Reports mark each listed CVE with `[KEV]` and the date CISA added it.
+- Packages and advisories with KEV matches appear first in the actionable
+  section. The summary counts listed CVEs separately for actionable and
+  inconclusive findings.
+- `vulscan start --exploited-only` shows only actionable KEV matches,
+  including the relevant CVEs within grouped advisories and kernel results.
+  The summary still covers the full inventory.
+
+### Changed
+
+- Each scan makes one additional HTTPS request for the entire catalog.
+  Vulscan compares CVE IDs locally.
+- If the catalog is unavailable or invalid, `--exploited-only` exits with
+  code `1` while the other report modes warn and continue.
+
 ## v0.3.1
 
 ### Added

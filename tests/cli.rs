@@ -18,6 +18,15 @@ fn usage_and_help() {
         vec!["scan"],
         vec!["start", "extra"],
         vec!["start", "--vulnerable-only", "extra"],
+        vec!["start", "--vulnerable-only", "--vulnerable-only"],
+        vec!["start", "--exploited-only", "--exploited-only"],
+        vec!["start", "--exploited-only", "--unknown"],
+        vec![
+            "start",
+            "--vulnerable-only",
+            "--exploited-only",
+            "--exploited-only",
+        ],
     ] {
         let output = cli().args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
@@ -27,5 +36,6 @@ fn usage_and_help() {
     assert!(help.status.success());
     let text = String::from_utf8(help.stdout).unwrap();
     assert!(text.contains("vulscan start"));
+    assert!(text.contains("--exploited-only"));
     assert!(text.contains("Supported distributions: Arch Linux, CachyOS"));
 }

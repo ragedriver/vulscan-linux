@@ -7,7 +7,9 @@
 Vulscan is a lightweight command-line tool for finding known vulnerabilities
 in installed Linux packages. It compares package versions with security
 advisories from your distribution and upstream projects, then shows matching
-CVEs, severity levels and any reported fixes.
+CVEs, severity levels and any reported fixes. Vulscan highlights CVEs that
+[CISA lists as exploited in the wild](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+to help you choose which findings to review first.
 
 See the [changelog](CHANGELOGS.md) for what's new in each release.
 
@@ -54,12 +56,29 @@ shows actionable matches at the end of the report.
 | --- | --- |
 | `vulscan start` | All installed package versions, inconclusive advisories, actionable matches and coverage |
 | `vulscan start --vulnerable-only` | Actionable version matches, with summary counts for all installed packages |
+| `vulscan start --exploited-only` | Only actionable CVEs in CISA's Known Exploited Vulnerabilities (KEV) catalog |
 | `vulscan start \| less` | A searchable report. Press `G` to jump to the summary. |
 | `vulscan --help` | Usage, requirements and supported distributions |
 
 Columns adapt to the displayed package names and versions. Severity colors
 appear on a terminal. Set `NO_COLOR=1` for plain output. Pipes and files
 receive plain text automatically.
+
+### Prioritize known exploitation
+
+Look for `[KEV]` next to a CVE and the date CISA added it to the catalog.
+Vulscan puts packages with listed matches first in the actionable section,
+then shows the relevant advisories first within each package. The catalog
+records exploitation in the wild. It cannot tell you whether anyone has
+exploited your machine. Unlisted CVEs may also have been exploited.
+
+Use `--exploited-only` to show actionable CVEs in the KEV catalog. If an
+advisory contains several CVEs, the filter keeps only the listed ones. You
+can combine it with `--vulnerable-only` in either order. The summary still
+covers the entire inventory and counts actionable and inconclusive KEV
+matches separately. Check the full report for inconclusive findings.
+
+### Interpret findings
 
 **Actionable version matches** identify releases worth checking. Each entry
 includes the source, severity, issue type or summary, CVEs and any listed fix.
@@ -77,16 +96,20 @@ includes the source, severity, issue type or summary, CVEs and any listed fix.
   confirm whether the fix applies to your installed build.
 - **Kernel match** on Arch and **Upstream kernel match** on CachyOS group
   CVEs with a listed fix by installed kernel. Each entry shows the count,
-  severities, the first later release that clears them and up to 12 CVE IDs,
-  most severe first. That release can be a mainline version that isn't out yet.
+  severities, the first later release that clears them and up to 12 CVE IDs.
+  KEV-listed CVEs appear first, with severity determining the order within
+  each group. If more than 12 CVEs are in KEV, the report shows how many
+  listed IDs are hidden. In `--exploited-only` mode, the kernel counts and
+  fix versions apply only to the listed CVEs. The first release that clears
+  them can be a mainline version that isn't out yet.
   Many kernel CVEs affect drivers or features you may not use.
 
 **Inconclusive advisories** include unknown tracker status, newer builds
 without a recorded fix, incomplete upstream ranges and conflicting evidence.
 Kernel CVEs with no later fix recorded are grouped into one inconclusive entry.
 They remain visible in the full report. A package can have both actionable
-and inconclusive CVEs.
-The filtered view hides inconclusive details while retaining the summary.
+and inconclusive CVEs. Both filters hide inconclusive details while
+retaining the summary.
 
 **Coverage** measures how many installed names appear in each source or their
 union. Sources can be incomplete or out of date, and a matching name may
@@ -97,9 +120,10 @@ counts once in the unique CVE count and twice in the package-CVE count.
 ## Data and matching
 
 Both profiles use `pacman` for inventory and `curl` for HTTPS downloads.
-Live advisories require an internet connection.
-Vulscan checks each CVE locally. Package names, versions and repository
-information stay on your machine. Scans make no system changes.
+Live feeds require an internet connection. Vulscan requests the same fixed
+URLs for every scan of a given distribution. Package names, versions,
+repository information and the CVEs found stay on your machine. Scans make
+no system changes.
 
 - The [curl project](https://curl.se/docs/vuln.json) supplies version ranges
   for curl and libcurl, including fixes in separate release branches. The
@@ -123,11 +147,26 @@ only for upstream comparisons. It counts unrecognized upstream versions as
 skipped. A failed inventory query stops the scan. An unavailable or malformed
 curl advisory feed triggers a reduced-coverage warning.
 
+### CISA KEV catalog
+
+Each scan downloads the [full KEV catalog](https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json)
+once alongside the advisory feeds. The report shows its version and release
+time. Vulscan matches CVE IDs locally after resolving version ranges,
+distribution fixes and conflicts. A KEV listing does not create a finding,
+override a fix, change severity or turn an inconclusive advisory into an
+actionable match.
+
+If the catalog is unavailable or invalid, regular and `--vulnerable-only`
+scans still report their findings with a warning that exploitation status
+is unavailable. A scan requesting `--exploited-only` exits with code `1`
+because the filter requires a valid catalog.
+
 ### Arch Linux
 
 Vulscan runs [`pacman -Q`](https://man.archlinux.org/man/pacman.8) once and
-downloads the [Arch Security Tracker](https://security.archlinux.org/issues/all.json)
-and curl feeds in parallel. An unavailable or invalid Arch feed stops the scan.
+downloads the [Arch Security Tracker](https://security.archlinux.org/issues/all.json),
+curl and KEV feeds in parallel. An unavailable or invalid Arch feed stops
+the scan.
 
 Arch comparisons use [pacman ordering](https://man.archlinux.org/man/vercmp.8)
 for epochs and package releases. Vulscan resolves individual CVEs, so resolving
@@ -145,13 +184,13 @@ CachyOS repositories enabled on Arch Linux.
 ### CachyOS
 
 **CachyOS scans never contact the Arch Security Tracker or use its advisories**,
-even for packages from Arch repositories. The only live feed is curl. CachyOS
-coverage is limited to the upstream sources above and a small set of
-[reviewed builds](data/README.md#cachyos) for `glibc` and `lib32-glibc`.
+even for packages from Arch repositories. They download the curl and KEV
+feeds in parallel. Vulscan checks upstream advisories and a small set of
+[reviewed CachyOS builds](data/README.md#cachyos) for `glibc` and `lib32-glibc`.
 
 Vulscan runs `pacman -Qi` once. The repository column uses the
 [`Installed From` field](https://github.com/CachyOS/pacman/blob/663941f641595667f4e21052ea54060414bfeec3/src/pacman/package.c#L252-L255)
-recorded by CachyOS pacman. Both report modes summarize the entire inventory
+recorded by CachyOS pacman. All report modes summarize the entire inventory
 by origin. Vulscan relies on this local record and does not authenticate the
 package or repository.
 

@@ -48,7 +48,12 @@ fn vendor() -> Vec<Advisory> {
 
 fn render(scan: &Scan, only: bool, color: bool) -> String {
     let mut buf = Vec::new();
-    report::write(&mut buf, scan, only, color).unwrap();
+    let view = if only {
+        report::View::Vulnerable
+    } else {
+        report::View::All
+    };
+    report::write(&mut buf, scan, view, color, None).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
@@ -723,5 +728,142 @@ fn cachyos_kernel_allowlist_excludes_companions_and_development_versions() {
         let scan = super::scan(&CACHYOS, &input, &[], &[], &[], &[], Some(&feed));
         assert!(scan.packages[0].matches.is_empty());
         assert!(render(&scan, true, false).contains("Upstream comparison skipped"));
+    }
+}
+
+fn render_kev(scan: &Scan, mode: report::View, numbers: &[u32]) -> String {
+    let rows = numbers
+        .iter()
+        .map(|n| {
+            serde_json::json!({
+                "cveID": format!("CVE-2026-{n}"), "dateAdded":"2026-12-15"
+            })
+        })
+        .collect::<Vec<_>>();
+    let data = serde_json::json!({
+        "catalogVersion":"2026.12.30", "dateReleased":"2026-12-30T00:00:00Z",
+        "count": rows.len(), "vulnerabilities": rows,
+    });
+    let catalog = crate::kev::parse(data.to_string().as_bytes()).unwrap();
+    let mut buf = Vec::new();
+    report::write(&mut buf, scan, mode, false, Some(&catalog)).unwrap();
+    String::from_utf8(buf).unwrap()
+}
+
+#[test]
+fn kev_filters_within_groups_preserving_severity_and_deduplicated_global_counts() {
+    let input = inventory([("package", "1:2.1-1"), ("split", "1:2.1-1")]);
+    let mut first = arch_group();
+    first.name = "AVG-100".into();
+    first.issues = vec!["CVE-2026-1009".into()];
+    first.severity = "Critical".into();
+    let groups = [first, arch_group()];
+    let scan = scan(&input, &groups, &[], &[]);
+    for mode in [
+        report::View::All,
+        report::View::Vulnerable,
+        report::View::Exploited,
+    ] {
+        let report = render_kev(&scan, mode, &[1001, 1002, 9999]);
+        let only = mode == report::View::Exploited;
+        assert!(report.contains("Actionable: 2 packages | 4 unique CVEs"));
+        assert!(report.contains("Package-CVE matches: 8 Arch, 0 upstream"));
+        assert!(
+            report
+                .contains("CISA KEV actionable: 2 packages | 2 unique CVEs | 4 package-CVE pairs")
+        );
+        assert_eq!(report.matches("CVE-2026-1001 [KEV]").count(), 2);
+        assert_eq!(report.matches("CVE-2026-1002 [KEV]").count(), 2);
+        assert!(!report.contains("CVE-2026-9999"));
+        assert_eq!(report.contains("CVE-2026-1000"), !only);
+        assert_eq!(report.contains("CVE-2026-1009"), !only);
+        assert_eq!(report.contains("1 actionable"), only);
+        assert_eq!(report.matches("[Arch affected] High |").count(), 2);
+        if !only {
+            assert!(report.find("AVG-123").unwrap() < report.find("AVG-100").unwrap());
+            assert!(report.contains("[Arch affected] Critical |"));
+        }
+    }
+}
+
+#[test]
+fn kev_does_not_restore_distro_exclusions_or_turn_conflicts_into_matches() {
+    let input = inventory([("package", "1:2.1-2")]);
+    let vendor = vendor();
+    let mut negative = arch_group();
+    negative.status = Status::Fixed;
+    negative.fixed = Some("1:2.1-2".into());
+    let groups = [negative];
+    let suppressed = scan(&input, &groups, &vendor, &[]);
+    let report = render_kev(&suppressed, report::View::All, &[1001]);
+    assert!(!report.contains("CVE-2026-1001"));
+    assert!(report.contains("CISA KEV actionable: 0 packages"));
+    assert!(report.contains("CISA KEV inconclusive: 0 packages"));
+
+    let mut positive = arch_group();
+    positive.affected = "1:2.1-2".into();
+    let mut negative = arch_group();
+    negative.name = "AVG-456".into();
+    negative.status = Status::NotAffected;
+    let groups = [positive, negative];
+    let conflict = scan(&input, &groups, &[], &[]);
+    let report = render_kev(&conflict, report::View::All, &[1001]);
+    assert!(report.contains("Conflicting sources"));
+    assert!(report.contains("CVE-2026-1001 [KEV]"));
+    assert!(report.contains("CISA KEV inconclusive: 1 package"));
+    let only = render_kev(&conflict, report::View::Exploited, &[1001]);
+    assert!(!only.contains("CVE-2026-1001"));
+    assert!(only.contains("CISA KEV actionable: 0 packages"));
+}
+
+#[test]
+fn kev_kernel_calculations_use_the_selected_set_before_truncation() {
+    let mut text = String::from("# 2026-12-24\n");
+    // All thirteen listed records are lower severity than the unlisted one.
+    // The oldest listed record is outside the display cap but fixes last.
+    text += "CVE-2026-1000 L 6.0-6.18.75\n";
+    for i in 1001..=1012 {
+        text += &format!("CVE-2026-{i} L 6.0-6.18.71\n");
+    }
+    text += "CVE-2026-1013 C 6.0-6.18.80\nCVE-2026-1014 H 6.0-\n";
+    let feed = kernel::parse(&text).unwrap();
+    let input = inventory([("linux-lts", "6.18.70-1")]);
+    let scan = super::scan(&ARCH, &input, &[], &[], &[], &[], Some(&feed));
+    let listed = (1000..=1012).chain([1014]).collect::<Vec<_>>();
+    for mode in [
+        report::View::All,
+        report::View::Vulnerable,
+        report::View::Exploited,
+    ] {
+        let report = render_kev(&scan, mode, &listed);
+        let only = mode == report::View::Exploited;
+        assert_eq!(report.matches("[Kernel match]").count(), 1);
+        assert_eq!(
+            report.matches(" [KEV] added").count(),
+            if mode == report::View::All { 13 } else { 12 }
+        );
+        assert!(!report.contains("CVE-2026-1000"));
+        assert!(report.contains("CVE-2026-1012 [KEV]"));
+        assert!(!report.contains("CVE-2026-1013"));
+        assert_eq!(
+            report.contains("CVE-2026-1014 [KEV]"),
+            mode == report::View::All
+        );
+        assert!(
+            report
+                .contains("CISA KEV actionable: 1 package | 13 unique CVEs | 13 package-CVE pairs")
+        );
+        assert!(report.contains("CISA KEV inconclusive: 1 package | 1 unique CVE"));
+        if only {
+            assert!(report.contains("[Kernel match] Low | 13 upstream kernel CVEs"));
+            assert!(report.contains("Severity: 13 Low"));
+            assert!(report.contains("First release clear of all listed CVEs: 6.18.75"));
+            assert!(report.contains("and 1 more (1 KEV-listed)"));
+        } else {
+            assert!(report.contains("[Kernel match] Critical | 14 upstream kernel CVEs"));
+            assert!(report.contains("Severity: 1 Critical, 13 Low"));
+            assert!(report.contains("First release clear of all listed CVEs: 6.18.80"));
+            assert!(report.contains("and 2 more (1 KEV-listed)"));
+        }
     }
 }

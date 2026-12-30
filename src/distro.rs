@@ -22,6 +22,7 @@ pub struct Profile {
     pub reviewed: Option<&'static reviewed::Source>,
     pub bundled: bool,
     pub curl: bool,
+    pub kev: bool,
     pub kernels: &'static [&'static str],
 }
 
@@ -39,6 +40,7 @@ pub const ARCH: Profile = Profile {
     reviewed: None,
     bundled: true,
     curl: true,
+    kev: true,
     kernels: &["linux", "linux-lts"],
 };
 
@@ -50,6 +52,7 @@ pub const CACHYOS: Profile = Profile {
     reviewed: Some(&crate::cachyos::REVIEWED),
     bundled: true,
     curl: true,
+    kev: true,
     kernels: crate::cachyos::KERNELS,
 };
 
