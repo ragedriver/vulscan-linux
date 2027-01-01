@@ -1,5 +1,10 @@
 use super::*;
-use crate::{arch, distro::ARCH, inventory::pacman, kernel, report};
+use crate::{
+    arch, date,
+    distro::ARCH,
+    inventory::{Notices, pacman},
+    kernel, report,
+};
 
 fn inventory<'a, const N: usize>(rows: [(&'a str, &'a str); N]) -> Packages<'a> {
     rows.into_iter()
@@ -46,6 +51,20 @@ fn vendor() -> Vec<Advisory> {
     ]"#).unwrap()
 }
 
+fn options() -> report::Options<'static> {
+    const NOTICES: &Notices = &Notices {
+        shown: Vec::new(),
+        hidden: 0,
+    };
+    report::Options {
+        view: report::View::All,
+        color: false,
+        today: date::parse("2027-01-01", b'-').unwrap(),
+        catalog: None,
+        notices: NOTICES,
+    }
+}
+
 fn render(scan: &Scan, only: bool, color: bool) -> String {
     let mut buf = Vec::new();
     let view = if only {
@@ -53,7 +72,12 @@ fn render(scan: &Scan, only: bool, color: bool) -> String {
     } else {
         report::View::All
     };
-    report::write(&mut buf, scan, view, color, None).unwrap();
+    let options = report::Options {
+        view,
+        color,
+        ..options()
+    };
+    report::write(&mut buf, scan, &options).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
@@ -91,23 +115,58 @@ fn mixed_group_filters_per_cve_preserves_unknowns_and_deduplicates() {
 }
 
 #[test]
-fn backports_and_not_affected_take_priority_over_vendor_versions() {
+fn backports_and_not_affected_make_vendor_matches_inconclusive() {
     let packages = pacman::packages(b"package 1:2.1-2\n").unwrap();
-    let mut g = arch_group();
-    g.status = Status::Fixed;
-    g.fixed = Some("1:2.1-2".into());
-    assert!(
-        scan(&packages, &[g], &vendor(), &[]).packages[0]
-            .matches
-            .is_empty()
-    );
-    let mut g = arch_group();
-    g.status = Status::NotAffected;
-    assert!(
-        scan(&packages, &[g], &vendor(), &[]).packages[0]
-            .matches
-            .is_empty()
-    );
+    for (status, fixed, decision) in [
+        (
+            Status::Fixed,
+            Some("1:2.1-2"),
+            "Fixed | affected 1:2.1-1 | fixed in 1:2.1-2",
+        ),
+        (Status::NotAffected, None, "Not affected"),
+        (Status::NotAffected, Some("1:2.3-1"), "Not affected"),
+    ] {
+        let mut g = arch_group();
+        g.status = status;
+        g.fixed = fixed.map(Into::into);
+        let groups = [g];
+        let mut vendor = vendor();
+        let entry = |range: &str| {
+            format!(
+                "  [Inconclusive] High | multiple issues
+    https://security.archlinux.org/AVG-123
+    Tracker: {decision}
+    Upstream match: https://example.org/b
+    {range}
+    Arch's decision covers only its own build. Vulscan doesn't check where this one came from.
+    CVE-2026-1001
+"
+            )
+        };
+        let s = scan(&packages, &groups, &vendor, &[]);
+        assert!(s.packages[0].matches.is_empty());
+        let report = render(&s, false, false);
+        assert!(
+            report.contains(&entry("Upstream range from 2.0 | fixed in 2.5")),
+            "{report}"
+        );
+        assert!(report.contains("package  1:2.1-2  1 inconclusive\n"));
+        assert!(report.contains("Inconclusive: 1 package | 1 unique CVE\n"));
+        assert!(report.contains("Actionable: 0 packages | 0 unique CVEs\n"));
+        // An upstream range without a known start stays hidden.
+        assert!(!report.contains("CVE-2026-1000"));
+        let only = render(&s, true, false);
+        assert!(!only.contains("CVE-2026-1001"));
+        assert!(only.contains("Inconclusive: 1 package | 1 unique CVE (details hidden)\n"));
+
+        vendor[1].ranges[0].introduced = Some("0".into());
+        vendor[1].ranges[0].end = upstream::End::LastAffected("2.1".into());
+        let report = render(&scan(&packages, &groups, &vendor, &[]), false, false);
+        assert!(
+            report.contains(&entry("Upstream: last affected 2.1")),
+            "{report}"
+        );
+    }
 }
 
 #[test]
@@ -141,6 +200,28 @@ fn conflicting_bounds_are_visible_and_ambiguous_suffixes_cannot_suppress() {
     assert!(report.contains("CVE-2026-1000"));
     assert!(report.contains("0 inconclusive matches ruled out"));
     assert!(report.contains("Upstream comparison skipped"));
+}
+
+#[test]
+fn the_report_counts_only_hidden_inventory_messages() {
+    let packages = inventory([("package", "1:2.1-1")]);
+    let scan = scan(&packages, &[], &[], &[]);
+    for (lines, end) in [
+        (5, "    warning: 4\n\n"),
+        (6, "    warning: 4\n    and 1 more\n\n"),
+    ] {
+        let stderr: String = (0..lines).map(|n| format!("warning: {n}\n")).collect();
+        let notices = (ARCH.inventory.check)(stderr.as_bytes()).unwrap();
+        let mut buf = Vec::new();
+        let options = report::Options {
+            notices: &notices,
+            ..options()
+        };
+        report::write(&mut buf, &scan, &options).unwrap();
+        let report = String::from_utf8(buf).unwrap();
+        assert!(report.contains(end), "{report}");
+        assert_eq!(report.contains(" more"), lines > 5);
+    }
 }
 
 #[test]
@@ -270,6 +351,261 @@ fn contradictory_arch_groups_are_inconclusive_regardless_of_order() {
     }
 }
 
+fn group(name: &str, status: Status, affected: &str, fixed: Option<&str>) -> Group {
+    Group {
+        name: name.into(),
+        status,
+        affected: affected.into(),
+        fixed: fixed.map(Into::into),
+        issues: vec!["CVE-2026-1000".into()],
+        ..arch_group()
+    }
+}
+
+// Describe how one build resolves, which must not depend on the feed order.
+fn resolve(groups: &mut [Group], version: &str, vendor: &[Advisory]) -> String {
+    let packages = inventory([("package", version)]);
+    let mut results = Vec::new();
+    for _ in 0..2 {
+        for _ in 0..groups.len() {
+            let scan = scan(&packages, groups, vendor, &[]);
+            let p = &scan.packages[0];
+            let mut result = vec![format!("{} ruled out", p.ruled_out)];
+            for (label, details) in [("actionable", &p.matches), ("inconclusive", &p.review)] {
+                result.extend(details.iter().map(|d| match d.reason {
+                    Reason::Distribution(g) | Reason::Inconclusive(g) => {
+                        format!("{label} {}", g.name)
+                    }
+                    Reason::TrackerConflict(a, b) => format!("{label} {} {}", a.name, b.name),
+                    Reason::Excluded(g, Inside::Advisory(a, _)) => {
+                        format!("{label} {} excludes {}", g.name, a.source)
+                    }
+                    Reason::Upstream(a, _) => format!("{label} {}", a.source),
+                    _ => format!("{label} other"),
+                }));
+            }
+            results.push(result.join(", "));
+            groups.rotate_left(1);
+        }
+        groups.reverse();
+    }
+    assert!(results.iter().all(|r| *r == results[0]), "{results:?}");
+    results.swap_remove(0)
+}
+
+#[test]
+fn an_earlier_fix_does_not_hide_a_later_inconclusive_advisory() {
+    let fix = || group("AVG-1", Status::Fixed, "1.0-1", Some("1.0-2"));
+    for (status, exact) in [
+        (Status::Vulnerable, "0 ruled out, actionable AVG-2"),
+        (Status::Unknown, "0 ruled out, inconclusive AVG-2"),
+    ] {
+        let mut groups = [fix(), group("AVG-2", status, "2.0-1", None)];
+        for (version, expected) in [
+            ("1.0-2", "0 ruled out"),
+            ("2.0-1", exact),
+            ("2.0-2", "0 ruled out, inconclusive AVG-2"),
+            ("2.1-1", "0 ruled out, inconclusive AVG-2"),
+        ] {
+            assert_eq!(resolve(&mut groups, version, &[]), expected, "{version}");
+        }
+    }
+
+    // Upstream evidence can settle the later warning, as it does without a fix.
+    let later = || group("AVG-2", Status::Vulnerable, "2.0-1", None);
+    let mut vendor = vendor();
+    vendor[1].issues = vendor[0].issues.clone();
+    for (range, version, expected) in [
+        (0, "2.1-1", "0 ruled out, inconclusive AVG-2"),
+        (0, "2.2-1", "1 ruled out"),
+        (1, "2.1-1", "0 ruled out, actionable https://example.org/b"),
+        (1, "2.5-1", "1 ruled out"),
+    ] {
+        let vendor = &vendor[range..=range];
+        assert_eq!(resolve(&mut [fix(), later()], version, vendor), expected);
+        assert_eq!(resolve(&mut [later()], version, vendor), expected);
+    }
+}
+
+#[test]
+fn exclusions_still_hide_inconclusive_advisories_they_cover() {
+    for (status, fixed, affected, expected) in [
+        (Status::Fixed, Some("2.0-1"), "1.9-1", "0 ruled out"),
+        (
+            Status::Fixed,
+            Some("2.0-1"),
+            "2.0-1",
+            "0 ruled out, inconclusive AVG-2",
+        ),
+        (Status::NotAffected, None, "2.0-1", "0 ruled out"),
+        (Status::NotAffected, Some("1.0-2"), "2.0-1", "0 ruled out"),
+    ] {
+        let mut groups = [
+            group("AVG-1", status, "1.0-1", fixed),
+            group("AVG-2", Status::Vulnerable, affected, None),
+        ];
+        assert_eq!(resolve(&mut groups, "2.0-2", &[]), expected);
+    }
+
+    // An unaffected decision outranks both the earlier fix and the later warning.
+    let mut groups = [
+        group("AVG-1", Status::Fixed, "1.0-1", Some("1.0-2")),
+        group("AVG-2", Status::Vulnerable, "2.0-1", None),
+        group("AVG-3", Status::NotAffected, "1.0-1", None),
+    ];
+    assert_eq!(resolve(&mut groups, "2.0-2", &[]), "0 ruled out");
+
+    // A later warning doesn't settle a conflict over an affected build.
+    let mut groups = [
+        group("AVG-1", Status::Fixed, "1.0-1", Some("2.0-1")),
+        group("AVG-2", Status::Vulnerable, "2.5-1", None),
+        group("AVG-3", Status::Fixed, "1.5-1", Some("4.0-1")),
+    ];
+    assert_eq!(
+        resolve(&mut groups, "3.0-1", &[]),
+        "0 ruled out, inconclusive AVG-3 AVG-1"
+    );
+}
+
+#[test]
+fn exclusions_keep_only_undisputed_upstream_matches() {
+    let fix = |fixed| group("AVG-1", Status::Fixed, "1.0-1", Some(fixed));
+    let unaffected = || group("AVG-1", Status::NotAffected, "1.0-1", None);
+    let mut vendor = vendor();
+    vendor[1].issues = vendor[0].issues.clone();
+    let kept = "0 ruled out, inconclusive AVG-1 excludes https://example.org/b";
+    let hidden = "0 ruled out";
+    for (records, version, expected) in [
+        (0..1, "2.1-1", hidden), // unknown start
+        (0..1, "2.2-1", hidden), // outside
+        (1..2, "1.9-1", hidden), // outside
+        (1..2, "2.0-1", kept),
+        (1..2, "2.5-1", hidden), // outside
+        (0..2, "2.1-1", kept),   // unknown start and inside
+        (0..2, "2.2-1", hidden), // outside and inside
+    ] {
+        let vendor = &vendor[records];
+        let warning = || group("AVG-2", Status::Vulnerable, "1.5-1", None);
+        for groups in [
+            &mut vec![fix("1.9-1")],
+            &mut vec![unaffected()],
+            // These decisions also cover a warning about an earlier build.
+            &mut vec![fix("1.9-1"), warning()],
+            &mut vec![unaffected(), warning()],
+        ] {
+            assert_eq!(resolve(groups, version, vendor), expected, "{version}");
+        }
+    }
+
+    // Other Arch advisories still decide how the same match is reported.
+    for (status, affected, fixed, expected) in [
+        (Status::Vulnerable, "2.2-1", None, "actionable AVG-2"),
+        (Status::Fixed, "2.1-1", Some("2.3-1"), "actionable AVG-2"),
+        (
+            Status::Fixed,
+            "1.5-1",
+            Some("2.3-1"),
+            "inconclusive AVG-2 AVG-1",
+        ),
+        (
+            Status::Vulnerable,
+            "2.1-1",
+            None,
+            "actionable https://example.org/b",
+        ),
+    ] {
+        let mut groups = [fix("2.0-1"), group("AVG-2", status, affected, fixed)];
+        assert_eq!(
+            resolve(&mut groups, "2.2-1", &vendor[1..]),
+            format!("0 ruled out, {expected}")
+        );
+    }
+}
+
+#[test]
+fn excluded_matches_share_an_entry_per_advisory_pair_after_other_warnings() {
+    let input = inventory([("package", "2.1-1")]);
+    let records = |rows: &[(&str, &[u32])]| -> Vec<Advisory> {
+        rows.iter()
+            .map(|(name, ids)| Advisory {
+                packages: vec!["package".into()],
+                issues: ids.iter().map(|id| format!("CVE-2026-{id}")).collect(),
+                source: format!("https://example.org/{name}"),
+                ..vendor().remove(1)
+            })
+            .collect()
+    };
+    let mut unknown = vendor().remove(0);
+    unknown.issues = vec!["CVE-2026-1006".into()];
+    let mut vendor = records(&[("a", &[1003, 1001]), ("b", &[1002, 1004])]);
+    vendor.push(unknown);
+    let curl = records(&[("c", &[1000])]);
+    let mut groups = [
+        group("AVG-1", Status::NotAffected, "1.0-1", None),
+        group("AVG-2", Status::Fixed, "1.0-1", Some("2.0-1")),
+        group("AVG-3", Status::Unknown, "2.0-1", None),
+    ];
+    groups[0].issues = vec!["CVE-2026-1001".into(), "CVE-2026-1002".into()];
+    groups[1].issues = ["CVE-2026-1003", "CVE-2026-1004", "CVE-2026-1000"]
+        .map(Into::into)
+        .into();
+    groups[2].issues = vec!["CVE-2026-1005".into()];
+    for _ in 0..groups.len() {
+        groups.rotate_left(1);
+        let s = scan(&input, &groups, &vendor, &curl);
+        assert!(s.packages[0].matches.is_empty());
+        let entries: Vec<_> = s.packages[0]
+            .review
+            .iter()
+            .map(|d| match d.reason {
+                Reason::Excluded(g, Inside::Advisory(a, _)) => {
+                    (g.name.as_str(), &a.source[20..], d.issues.join(" "))
+                }
+                _ => ("", "", d.issues.join(" ")),
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("", "", "CVE-2026-1005"),
+                ("", "", "CVE-2026-1006"), // the last of the other reasons
+                ("AVG-1", "b", "CVE-2026-1002"),
+                ("AVG-1", "a", "CVE-2026-1001"),
+                ("AVG-2", "c", "CVE-2026-1000"),
+                ("AVG-2", "b", "CVE-2026-1004"),
+                ("AVG-2", "a", "CVE-2026-1003"),
+            ]
+            .map(|(g, a, ids)| (g, a, ids.to_owned()))
+        );
+    }
+}
+
+#[test]
+fn the_latest_inconclusive_advisory_is_kept_in_any_order() {
+    for (fixed, builds, expected) in [
+        ("1.0-2", ["2.0-1", "3.0-1", "2.5-1"], "AVG-3"),
+        // Only the latest build follows the fix.
+        ("2.9-1", ["2.0-1", "2.5-1", "3.0-1"], "AVG-4"),
+        // Pacman's order differs from a text comparison.
+        ("1.0-2", ["3.0-9", "3.0-10", "3.0-2"], "AVG-3"),
+        ("1.0-2", ["3.0-1", "3.0-1", "2.0-1"], "AVG-3"),
+        ("1.0-2", ["3.0-1", "3.0-1", "3.0-1"], "AVG-4"),
+        // Pacman treats 1.0 as equal to both of the other builds.
+        ("1.0-2", ["1.0-2", "1.0", "1.0-1"], "AVG-2"),
+    ] {
+        let [a, b, c] = builds;
+        let mut groups = [
+            group("AVG-1", Status::Fixed, "1.0-1", Some(fixed)),
+            group("AVG-2", Status::Vulnerable, a, None),
+            group("AVG-3", Status::Unknown, b, None),
+            group("AVG-4", Status::Vulnerable, c, None),
+        ];
+        let expected = format!("0 ruled out, inconclusive {expected}");
+        assert_eq!(resolve(&mut groups, "3.1-1", &[]), expected, "{builds:?}");
+        assert_eq!(resolve(&mut groups[1..], "3.1-1", &[]), expected);
+    }
+}
+
 #[test]
 fn upstream_disagreement_is_inconclusive_and_unknown_does_not_override_evidence() {
     let mut records = vendor();
@@ -350,14 +686,20 @@ fn kernel_matches_are_grouped_per_package_and_counted_per_cve() {
 #[test]
 fn arch_decisions_override_kernel_ranges() {
     let feed = kernel::parse(KERNEL).unwrap();
-    let packages = pacman::packages(b"linux 7.3.9.arch1-2\n").unwrap();
-    for (status, affected, fixed, matches, review) in [
-        ("Fixed", "7.3.9.arch1-1", r#""7.3.9.arch1-2""#, 0, 0),
-        ("Not affected", "7.3.9.arch1-1", "null", 0, 0),
-        ("Vulnerable", "7.3.9.arch1-2", "null", 1, 0),
+    // Releases before and after both upstream fixes.
+    let (before, after) = ("7.3.9.arch1-2", "7.3.11.arch1-1");
+    for (version, status, affected, fixed, matches, review) in [
+        // The decision covers only Arch's own build, so the matches stay visible.
+        (before, "Fixed", "7.3.9.arch1-1", r#""7.3.9.arch1-2""#, 0, 2),
+        (before, "Not affected", "7.3.9.arch1-1", "null", 0, 2),
+        // The decision settles a CVE whose kernel ranges exclude the release.
+        (after, "Fixed", "7.3.9.arch1-1", r#""7.3.9.arch1-2""#, 0, 0),
+        (after, "Not affected", "7.3.9.arch1-1", "null", 0, 0),
+        (before, "Vulnerable", "7.3.9.arch1-2", "null", 1, 0),
         // A kernel match settles an advisory that Arch leaves open.
-        ("Unknown", "7.3.8.arch1-1", "null", 1, 0),
+        (before, "Unknown", "7.3.8.arch1-1", "null", 1, 0),
     ] {
+        let packages = inventory([("linux", version)]);
         let groups = [linux_group(status, affected, fixed)];
         let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
         let p = &s.packages[0];
@@ -370,6 +712,16 @@ fn arch_decisions_override_kernel_ranges() {
             status == "Unknown",
             "{status}"
         );
+        let report = render(&s, false, false);
+        for id in ["CVE-2026-1000", "CVE-2026-1002"] {
+            let entry = format!(
+                "    Upstream match: https://www.cve.org/CVERecord?id={id}
+    Arch's decision covers only its own build. Vulscan doesn't check where this one came from.
+    {id}
+"
+            );
+            assert_eq!(report.contains(&entry), review == 2, "{report}");
+        }
     }
 }
 
@@ -493,12 +845,18 @@ CVE-2026-1002 C 7.0-7.3.11
     assert!(!only.contains("CVE-2026-1001") && only.contains("CVE-2026-1002"));
 
     // An Arch decision still settles an open range.
-    let mut group = tracked("linux", "7.3.9.arch1-1", "CVE-2026-1001");
-    group.status = Status::Fixed;
-    group.fixed = Some("7.3.10.arch1-1".into());
-    let groups = [group];
-    let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
-    assert_eq!(s.packages[0].review[0].issues, ["CVE-2026-1000"]);
+    for (status, fixed) in [
+        (Status::Fixed, Some("7.3.10.arch1-1")),
+        (Status::NotAffected, None),
+    ] {
+        let mut group = tracked("linux", "7.3.9.arch1-1", "CVE-2026-1001");
+        group.status = status;
+        group.fixed = fixed.map(Into::into);
+        let groups = [group];
+        let s = super::scan(&ARCH, &packages, &groups, &[], &[], &[], Some(&feed));
+        assert_eq!(s.packages[0].review.len(), 1);
+        assert_eq!(s.packages[0].review[0].issues, ["CVE-2026-1000"]);
+    }
 }
 
 #[test]
@@ -746,7 +1104,12 @@ fn render_kev(scan: &Scan, mode: report::View, numbers: &[u32]) -> String {
     });
     let catalog = crate::kev::parse(data.to_string().as_bytes()).unwrap();
     let mut buf = Vec::new();
-    report::write(&mut buf, scan, mode, false, Some(&catalog)).unwrap();
+    let options = report::Options {
+        view: mode,
+        catalog: Some(&catalog),
+        ..options()
+    };
+    report::write(&mut buf, scan, &options).unwrap();
     String::from_utf8(buf).unwrap()
 }
 
@@ -787,18 +1150,32 @@ fn kev_filters_within_groups_preserving_severity_and_deduplicated_global_counts(
 }
 
 #[test]
-fn kev_does_not_restore_distro_exclusions_or_turn_conflicts_into_matches() {
+fn kev_does_not_turn_distro_exclusions_or_conflicts_into_matches() {
     let input = inventory([("package", "1:2.1-2")]);
     let vendor = vendor();
     let mut negative = arch_group();
     negative.status = Status::Fixed;
     negative.fixed = Some("1:2.1-2".into());
     let groups = [negative];
-    let suppressed = scan(&input, &groups, &vendor, &[]);
-    let report = render_kev(&suppressed, report::View::All, &[1001]);
-    assert!(!report.contains("CVE-2026-1001"));
-    assert!(report.contains("CISA KEV actionable: 0 packages"));
-    assert!(report.contains("CISA KEV inconclusive: 0 packages"));
+    let excluded = scan(&input, &groups, &vendor, &[]);
+    for mode in [
+        report::View::All,
+        report::View::Vulnerable,
+        report::View::Exploited,
+    ] {
+        let report = render_kev(&excluded, mode, &[1001]);
+        let all = mode == report::View::All;
+        assert_eq!(
+            report.contains("    CVE-2026-1001 [KEV] added 2026-12-15\n"),
+            all
+        );
+        assert_eq!(report.contains("CVE-2026-1001"), all);
+        assert!(report.contains("CISA KEV actionable: 0 packages"));
+        assert!(
+            report
+                .contains("CISA KEV inconclusive: 1 package | 1 unique CVE | 1 package-CVE pair\n")
+        );
+    }
 
     let mut positive = arch_group();
     positive.affected = "1:2.1-2".into();
@@ -864,6 +1241,81 @@ fn kev_kernel_calculations_use_the_selected_set_before_truncation() {
             assert!(report.contains("Severity: 1 Critical, 13 Low"));
             assert!(report.contains("First release clear of all listed CVEs: 6.18.80"));
             assert!(report.contains("and 2 more (1 KEV-listed)"));
+        }
+    }
+}
+
+#[test]
+fn each_source_is_checked_for_its_own_age_in_every_view() {
+    let mut feed = kernel::parse("# 2026-12-24\nCVE-2026-1000 U 6.0-7.3.2\n").unwrap();
+    let mut catalog = crate::kev::parse(
+        br#"{"catalogVersion":"2026.12.30", "dateReleased":"2026-12-30T23:59:59Z", "count":1,
+            "vulnerabilities":[{"cveID":"CVE-2026-1000", "dateAdded":"2026-12-15"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(Some(feed.day), date::parse("2026-12-24", b'-'));
+    assert_eq!(Some(catalog.day), date::parse("2026-12-30", b'-'));
+
+    let warning = |source: &str, age: i64| match age {
+        ..=-2 => format!(
+            "    Warning: this {source} is dated in the future. Check this computer's clock."
+        ),
+        31.. if source == "catalog" => format!(
+            "    Warning: this catalog is {age} days old. Recently listed CVEs may be missing."
+        ),
+        31.. => format!(
+            "    Warning: this snapshot is {age} days old. A newer Vulscan release may have newer data."
+        ),
+        _ => String::new(),
+    };
+    let input = inventory([("linux", "7.3.arch1-1")]);
+    let snapshot = report::snapshot().unwrap();
+    for ages in [
+        [0, 0, 0],
+        [30, 30, 30],
+        [-1, -1, -1],
+        [31, 0, 0],
+        [0, 31, 0],
+        [0, 0, 31],
+        [-2, 0, 0],
+        [0, -2, 0],
+        [0, 0, -2],
+        [31, 400, 32],
+        [-2, 31, -400],
+    ] {
+        let today = snapshot + ages[0];
+        feed.day = today - ages[1];
+        catalog.day = today - ages[2];
+        let scan = super::scan(&ARCH, &input, &[], &[], &[], &[], Some(&feed));
+        for view in [
+            report::View::All,
+            report::View::Vulnerable,
+            report::View::Exploited,
+        ] {
+            let options = report::Options {
+                view,
+                today,
+                catalog: Some(&catalog),
+                ..options()
+            };
+            let mut buf = Vec::new();
+            report::write(&mut buf, &scan, &options).unwrap();
+            let report = String::from_utf8(buf).unwrap();
+            let lines: Vec<_> = report.lines().collect();
+            let mut expected = 0;
+            for (start, source, age) in [
+                ("Bundled advisory snapshot: ", "snapshot", ages[0]),
+                ("Bundled kernel CVE snapshot: ", "snapshot", ages[1]),
+                ("CISA KEV catalog: ", "catalog", ages[2]),
+            ] {
+                let warning = warning(source, age);
+                let i = lines.iter().position(|l| l.starts_with(start)).unwrap();
+                if !warning.is_empty() {
+                    assert_eq!(lines[i + 1], warning);
+                    expected += 1;
+                }
+            }
+            assert_eq!(report.matches("Warning").count(), expected, "{report}");
         }
     }
 }

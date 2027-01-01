@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use super::{Backend, Installed, Origin, Packages};
+use super::{Backend, Installed, Notices, Origin, Packages};
 use crate::validate::token;
 
 #[cfg(test)]
@@ -10,6 +10,7 @@ mod tests;
 pub const PACMAN: Backend = Backend {
     program: "pacman",
     args: &["-Q", "--color", "never"],
+    check: diagnostics,
     parse: packages,
     compare: amivuln_version::pacman_vercmp,
     reports_origin: false,
@@ -21,6 +22,81 @@ pub const PACMAN_INFO: Backend = Backend {
     reports_origin: true,
     ..PACMAN
 };
+
+const NOTICES_SHOWN: usize = 5;
+const NOTICE_LIMIT: usize = 200;
+
+// These errors don't remove an installed package from the list. Some concern
+// the keyring, which pacman uses to check repository databases at startup.
+const KEPT: [&str; 5] = [
+    "error: invalid metadata for package ",
+    "error: unknown install reason for package ",
+    "error: GPGME error: ",
+    "error: keyring is not writable",
+    "error: key \"",
+];
+
+// Signature errors that follow the name of a repository.
+const SIGNATURE: [&str; 3] = ["missing required signature", "signature from \"", "key \""];
+
+fn harmless(error: &str) -> bool {
+    let starts = |text: &str, known: &[&str]| known.iter().any(|k| text.starts_with(k));
+    // A damaged entry's name can imitate a signature error, but only after
+    // other words or a quote. Accept nothing except a plain repository name.
+    starts(error, &KEPT)
+        || error
+            .strip_prefix("error: ")
+            .and_then(|text| text.split_once(": "))
+            .is_some_and(|(repo, text)| {
+                token(repo) && !repo.contains(['\'', '"']) && starts(text, &SIGNATURE)
+            })
+}
+
+// Pacman skips damaged database entries, reports them as errors and still exits
+// successfully. Treat an unfamiliar error as a skipped package.
+fn diagnostics(stderr: &[u8]) -> io::Result<Notices> {
+    let mut notices = Notices::default();
+    for line in stderr.split(|b| *b == b'\n').map(<[u8]>::trim_ascii) {
+        // Pacman can ask to import a repository key. Without an answer, the next
+        // message continues on the same line.
+        if String::from_utf8_lossy(line)
+            .split("[Y/n] ")
+            .any(|message| message.starts_with("error:") && !harmless(message))
+        {
+            return Err(io::Error::other(format!(
+                "package inventory may be incomplete, pacman reported: {}",
+                printable(line)
+            )));
+        }
+        if line.is_empty() {
+            continue;
+        }
+        if notices.shown.len() < NOTICES_SHOWN {
+            notices.shown.push(printable(line));
+        } else {
+            notices.hidden += 1;
+        }
+    }
+    Ok(notices)
+}
+
+// Names from a damaged database can contain any bytes. Pacman's own messages
+// are ASCII in the C locale, so escape everything else.
+fn printable(line: &[u8]) -> String {
+    let mut text = String::new();
+    for &b in line {
+        if text.len() >= NOTICE_LIMIT {
+            text.push_str("...");
+            break;
+        }
+        if b == b' ' || b.is_ascii_graphic() {
+            text.push(b.into());
+        } else {
+            text.extend(b.escape_ascii().map(char::from));
+        }
+    }
+    text
+}
 
 pub fn packages(raw: &[u8]) -> io::Result<Packages<'_>> {
     let text =

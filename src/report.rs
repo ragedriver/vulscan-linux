@@ -1,21 +1,35 @@
 use std::collections::HashSet;
 use std::io::{self, Write};
 
+use crate::date::{self, Day};
 use crate::distro::Profile;
-use crate::inventory::Origin;
+use crate::inventory::{Notices, Origin};
 use crate::kernel::{self, Feed, Release, Severity};
 use crate::kev::{self, Catalog};
-use crate::scan::{Detail, Outside, Package, Reason, Scan};
-use crate::upstream::End;
+use crate::scan::{Detail, Inside, Outside, Package, Reason, Scan};
+use crate::tracker::Status;
+use crate::upstream::{End, Range};
 
 const SNAPSHOT: &str = include_str!("../data/snapshot-date.txt");
 const KERNEL_IDS_SHOWN: usize = 12;
+// Until 2027, CISA never went longer than 26 days without adding a CVE to KEV.
+const MAX_AGE_DAYS: Day = 30;
+const CLOCK_SKEW_DAYS: Day = 1;
+const UPDATE: &str = "A newer Vulscan release may have newer data.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum View {
     All,
     Vulnerable,
     Exploited,
+}
+
+pub struct Options<'a> {
+    pub view: View,
+    pub color: bool,
+    pub today: Day,
+    pub catalog: Option<&'a Catalog>,
+    pub notices: &'a Notices,
 }
 
 #[derive(Clone, Copy)]
@@ -217,6 +231,18 @@ fn kernel_detail(
     Ok(())
 }
 
+fn upstream_range(out: &mut impl Write, range: &Range) -> io::Result<()> {
+    if let Some(start) = range.introduced.as_deref().filter(|v| *v != "0") {
+        write!(out, "    Upstream range from {start} | ")?;
+    } else {
+        write!(out, "    Upstream: ")?;
+    }
+    match &range.end {
+        End::Fixed(v) => writeln!(out, "fixed in {v}"),
+        End::LastAffected(v) => writeln!(out, "last affected {v}"),
+    }
+}
+
 fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
     let Format { profile, color, .. } = format;
     let filtered;
@@ -251,15 +277,7 @@ fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
         Reason::Upstream(a, r) => {
             title(out, "Upstream match", &a.severity, &a.summary, color)?;
             writeln!(out, "    {}", a.source)?;
-            if let Some(start) = r.introduced.as_deref().filter(|v| *v != "0") {
-                write!(out, "    Upstream range from {start} | ")?;
-            } else {
-                write!(out, "    Upstream: ")?;
-            }
-            match &r.end {
-                End::Fixed(v) => writeln!(out, "fixed in {v}")?,
-                End::LastAffected(v) => writeln!(out, "last affected {v}")?,
-            }
+            upstream_range(out, r)?;
         }
         Reason::Kernel(feed, release) => {
             return kernel_detail(out, feed, Some(release), issues, format);
@@ -280,6 +298,7 @@ fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
         Reason::Distribution(g)
         | Reason::Inconclusive(g)
         | Reason::Conflict(g, _)
+        | Reason::Excluded(g, _)
         | Reason::TrackerConflict(g, _) => {
             let tracker = tracker
                 .ok_or_else(|| io::Error::other("missing source for distribution advisory"))?;
@@ -290,14 +309,18 @@ fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
             };
             title(out, label, &g.severity, &g.kind, color)?;
             writeln!(out, "    {}{}", tracker.group_url, g.name)?;
-            write!(
-                out,
-                "    Tracker: {:?} | affected {} | ",
-                g.status, g.affected
-            )?;
-            match &g.fixed {
-                Some(version) => writeln!(out, "fixed in {version}")?,
-                None => writeln!(out, "no fix recorded")?,
+            if g.status == Status::NotAffected {
+                writeln!(out, "    Tracker: Not affected")?;
+            } else {
+                write!(
+                    out,
+                    "    Tracker: {:?} | affected {} | ",
+                    g.status, g.affected
+                )?;
+                match &g.fixed {
+                    Some(version) => writeln!(out, "fixed in {version}")?,
+                    None => writeln!(out, "no fix recorded")?,
+                }
             }
             match d.reason {
                 Reason::Conflict(_, Outside::Advisory(a)) => {
@@ -307,6 +330,23 @@ fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
                     out,
                     "    Outside upstream range: https://www.cve.org/CVERecord?id={id}"
                 )?,
+                Reason::Excluded(_, source) => {
+                    match source {
+                        Inside::Advisory(a, r) => {
+                            writeln!(out, "    Upstream match: {}", a.source)?;
+                            upstream_range(out, r)?;
+                        }
+                        Inside::Kernel(id) => writeln!(
+                            out,
+                            "    Upstream match: https://www.cve.org/CVERecord?id={id}"
+                        )?,
+                    }
+                    writeln!(
+                        out,
+                        "    {}'s decision covers only its own build. Vulscan doesn't check where this one came from.",
+                        tracker.label
+                    )?;
+                }
                 _ => {}
             }
             if let Reason::TrackerConflict(_, other) = d.reason {
@@ -315,6 +355,27 @@ fn detail(out: &mut impl Write, d: &Detail, format: Format) -> io::Result<()> {
         }
     }
     ids(out, issues, format.catalog)
+}
+
+pub fn snapshot() -> io::Result<Day> {
+    date::parse(SNAPSHOT.trim(), b'-')
+        .ok_or_else(|| io::Error::other("invalid bundled snapshot date"))
+}
+
+fn age_warning(out: &mut impl Write, source: &str, age: Day, consequence: &str) -> io::Result<()> {
+    if age > MAX_AGE_DAYS {
+        writeln!(
+            out,
+            "    Warning: this {source} is {age} days old. {consequence}"
+        )
+    } else if age < -CLOCK_SKEW_DAYS {
+        writeln!(
+            out,
+            "    Warning: this {source} is dated in the future. Check this computer's clock."
+        )
+    } else {
+        Ok(())
+    }
 }
 
 fn columns(
@@ -397,13 +458,14 @@ fn package_row(
     Ok(())
 }
 
-pub fn write(
-    out: &mut impl Write,
-    scan: &Scan,
-    view: View,
-    color: bool,
-    catalog: Option<&Catalog>,
-) -> io::Result<()> {
+pub fn write(out: &mut impl Write, scan: &Scan, options: &Options) -> io::Result<()> {
+    let &Options {
+        view,
+        color,
+        today,
+        catalog,
+        notices,
+    } = options;
     let profile = scan.profile;
     let catalog = catalog.filter(|_| profile.kev);
     if view == View::Exploited && catalog.is_none() {
@@ -411,6 +473,7 @@ pub fn write(
             "--exploited-only requires the CISA KEV catalog",
         ));
     }
+    let snapshot = snapshot()?;
     let format = Format {
         profile,
         catalog,
@@ -516,12 +579,14 @@ pub fn write(
     }
     if profile.bundled {
         writeln!(out, "Bundled advisory snapshot: {}", SNAPSHOT.trim())?;
+        age_warning(out, "snapshot", today - snapshot, UPDATE)?;
     }
     if profile.curl && scan.curl_available {
         writeln!(out, "Live upstream advisories: curl")?;
     }
     if let Some(feed) = scan.kernel {
         writeln!(out, "Bundled kernel CVE snapshot: {}", feed.date)?;
+        age_warning(out, "snapshot", today - feed.day, UPDATE)?;
     }
     if let Some(catalog) = catalog {
         writeln!(
@@ -529,6 +594,8 @@ pub fn write(
             "CISA KEV catalog: {} | released {}",
             catalog.version, catalog.released
         )?;
+        let consequence = "Recently listed CVEs may be missing.";
+        age_warning(out, "catalog", today - catalog.day, consequence)?;
         writeln!(out, "    {}", kev::PAGE)?;
         writeln!(
             out,
@@ -556,6 +623,19 @@ pub fn write(
     }
     if profile.curl && !scan.curl_available {
         writeln!(out, "Reduced coverage: curl advisory feed unavailable.")?;
+    }
+    if !notices.shown.is_empty() {
+        writeln!(
+            out,
+            "Package inventory warnings from {}:",
+            profile.inventory.program
+        )?;
+        for line in &notices.shown {
+            writeln!(out, "    {line}")?;
+        }
+        if notices.hidden > 0 {
+            writeln!(out, "    and {} more", notices.hidden)?;
+        }
     }
     for (heading, rows) in [
         ("Inventory without matching advisories", &unmatched),

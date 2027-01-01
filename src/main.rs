@@ -1,9 +1,11 @@
 mod arch;
 mod cachyos;
+mod date;
 mod distro;
 mod inventory;
 mod kernel;
 mod kev;
+mod process;
 mod report;
 mod reviewed;
 mod scan;
@@ -14,11 +16,12 @@ mod validate;
 #[cfg(all(unix, test))]
 mod tests;
 
+use date::Day;
 use report::View;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Output, Stdio};
 use std::thread;
 
 const USAGE: &str = "Usage: vulscan start [--vulnerable-only] [--exploited-only]
@@ -30,6 +33,25 @@ Detect the Linux distribution and check installed packages against its advisory 
 Both filters retain the full summary and coverage.
 
 Requires pacman, curl and an internet connection. Package information stays local.";
+
+// The most bytes a command may write to one stream. Real feeds stay below 2.1 MB,
+// and pacman's details for every package in the repositories take about 15 MB.
+// curl has the same feed limit, but versions before 8.4 enforce it only if the
+// server sends the size.
+struct Limits {
+    inventory: usize,
+    feed: usize,
+    stderr: usize,
+}
+
+const LIMITS: Limits = Limits {
+    inventory: 64 << 20,
+    feed: 8 << 20,
+    stderr: 8 << 20,
+};
+
+// The longest error output to show from a failed command, in bytes.
+const DETAIL_LIMIT: usize = 1000;
 
 fn view(args: &[OsString]) -> Option<View> {
     let (cmd, flags) = args.split_first()?;
@@ -71,11 +93,7 @@ fn main() -> ExitCode {
     let color = stdout.is_terminal()
         && std::env::var_os("NO_COLOR").is_none()
         && std::env::var_os("TERM").is_none_or(|v| v != "dumb");
-    let host = Host {
-        root: Path::new("/"),
-        command: &|program| Command::new(program),
-    };
-    host.start(
+    Host::system().start(
         view,
         color,
         &mut io::BufWriter::new(stdout),
@@ -89,9 +107,28 @@ fn join_feed<T>(worker: io::Result<thread::ScopedJoinHandle<'_, io::Result<T>>>)
         .map_err(|_| io::Error::other("feed worker failed"))?
 }
 
+// Both distributions install pacman and curl here. With a full path, the caller's
+// PATH can't select another program.
+fn tool(program: &str) -> Command {
+    Command::new(format!("/usr/bin/{program}"))
+}
+
 struct Host<'a> {
     root: &'a Path,
     command: &'a (dyn Fn(&str) -> Command + Sync),
+    limits: Limits,
+    today: Day,
+}
+
+impl Host<'static> {
+    fn system() -> Self {
+        Self {
+            root: Path::new("/"),
+            command: &tool,
+            limits: LIMITS,
+            today: date::today(),
+        }
+    }
 }
 
 impl Host<'_> {
@@ -128,8 +165,11 @@ impl Host<'_> {
             ));
         }
         let backend = profile.inventory;
-        let inventory = self.run(backend.program, backend.args)?;
-        let packages = (backend.parse)(&inventory)?;
+        let Output { stdout, stderr, .. } =
+            self.run(backend.program, backend.args, self.limits.inventory)?;
+        let notices = (backend.check)(&stderr)?;
+        drop(stderr);
+        let packages = (backend.parse)(&stdout)?;
         let fixes = profile
             .reviewed
             .map(|source| (source.load)())
@@ -215,7 +255,14 @@ impl Host<'_> {
             &curl,
             kernel.as_ref(),
         );
-        report::write(out, &scan, view, color, catalog.as_ref())?;
+        let options = report::Options {
+            view,
+            color,
+            today: self.today,
+            catalog: catalog.as_ref(),
+            notices: &notices,
+        };
+        report::write(out, &scan, &options)?;
         out.flush()
     }
 
@@ -234,26 +281,44 @@ impl Host<'_> {
                 "--max-time",
                 "30",
                 "--max-filesize",
-                "8388608",
+                &LIMITS.feed.to_string(),
                 url,
             ],
+            self.limits.feed,
         )
+        .map(|output| output.stdout)
     }
 
-    fn run(&self, program: &str, args: &[&str]) -> io::Result<Vec<u8>> {
-        let output = (self.command)(program)
+    fn run(&self, program: &str, args: &[&str], limit: usize) -> io::Result<Output> {
+        let mut command = (self.command)(program);
+        let child = command
             .args(args)
             .env("LC_ALL", "C")
-            .output()
-            .map_err(|e| io::Error::other(format!("could not run {program}: {e}")))?;
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| {
+                let path = command.get_program().display();
+                io::Error::other(format!("could not run {path}: {e}"))
+            })?;
+        let output = process::collect(child, limit, self.limits.stderr)
+            .map_err(|e| io::Error::other(format!("could not read {program} output: {e}")))?;
         if !output.status.success() {
             let detail = String::from_utf8_lossy(&output.stderr);
+            let detail = detail.trim();
+            let shown = &detail[..detail.floor_char_boundary(DETAIL_LIMIT)];
+            let more = if shown.len() < detail.len() {
+                "..."
+            } else {
+                ""
+            };
             return Err(io::Error::other(format!(
-                "{program} failed ({}): {}",
+                "{program} failed ({}): {}{more}",
                 output.status,
-                detail.trim().escape_debug()
+                shown.escape_debug()
             )));
         }
-        Ok(output.stdout)
+        Ok(output)
     }
 }

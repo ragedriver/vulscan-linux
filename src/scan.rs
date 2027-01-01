@@ -48,6 +48,7 @@ pub enum Reason<'a> {
     KernelOpen(&'a Feed<'a>),
     Inconclusive(&'a Group),
     Conflict(&'a Group, Outside<'a>),
+    Excluded(&'a Group, Inside<'a>),
     TrackerConflict(&'a Group, &'a Group),
     UpstreamConflict(&'a Advisory, &'a Advisory),
     UnknownStart(&'a Advisory),
@@ -57,6 +58,13 @@ pub enum Reason<'a> {
 #[derive(Clone, Copy)]
 pub enum Outside<'a> {
     Advisory(&'a Advisory),
+    Kernel(&'a str),
+}
+
+// The source whose bounded range includes the installed release.
+#[derive(Clone, Copy)]
+pub enum Inside<'a> {
+    Advisory(&'a Advisory, &'a Range),
     Kernel(&'a str),
 }
 
@@ -82,7 +90,7 @@ struct Evidence<'a> {
 }
 
 enum KernelEvidence<'a> {
-    Inside(&'a Feed<'a>, Release),
+    Inside(&'a Feed<'a>, Release, &'a str),
     Open(&'a Feed<'a>),
     Outside(&'a str),
 }
@@ -92,7 +100,19 @@ impl<'a> Evidence<'a> {
         self.tracked = true;
         match finding {
             Finding::Earlier => {}
-            Finding::Possible => self.possible = Some(group),
+            Finding::Possible => {
+                // Keep the latest affected build in any feed order. A version
+                // without a pkgrel equals all of its builds, so compare the text
+                // before the name.
+                if self.possible.is_none_or(|old| {
+                    compare(&group.affected, &old.affected)
+                        .then_with(|| group.affected.cmp(&old.affected))
+                        .then_with(|| group.name.cmp(&old.name))
+                        .is_gt()
+                }) {
+                    self.possible = Some(group);
+                }
+            }
             Finding::Affected => {
                 // Check the earliest applicable positive against the latest known fix.
                 if self
@@ -137,17 +157,28 @@ impl<'a> Evidence<'a> {
         if let Some(fix) = self.reviewed {
             return Some(Reason::Reviewed(fix));
         }
-        // Explicit distro exclusions and pkgrel backports trump upstream.
-        // A later affected build can be a regression after an earlier fix.
+        // Explicit distro exclusions and pkgrel backports stop an upstream match
+        // from being actionable.
+        // A later affected build can be a regression after an earlier fix, even
+        // if the tracker can't confirm that it affects the installed build.
         if let Some(excluded) = self.excluded {
-            let current = self.affected?;
+            let current = self.affected.or(self.possible);
             if excluded.status == Status::NotAffected
-                || excluded
-                    .fixed
-                    .as_ref()
-                    .is_none_or(|v| compare(v, &current.affected).is_gt())
+                || excluded.fixed.as_ref().is_none_or(|v| {
+                    current.is_none_or(|current| compare(v, &current.affected).is_gt())
+                })
             {
-                return Some(Reason::TrackerConflict(current, excluded));
+                if let Some(current) = self.affected {
+                    return Some(Reason::TrackerConflict(current, excluded));
+                }
+                // The tracker knows only the distribution's own build, and this
+                // package may come from elsewhere. Keep an upstream match visible.
+                let inside = match (self.inside, self.outside, self.kernel) {
+                    (Some((a, r)), None, _) => Inside::Advisory(a, r),
+                    (_, _, Some(KernelEvidence::Inside(_, _, id))) => Inside::Kernel(id),
+                    _ => return None,
+                };
+                return Some(Reason::Excluded(excluded, inside));
             }
         }
         if let (Some((inside, _)), Some(outside)) = (self.inside, self.outside) {
@@ -167,7 +198,7 @@ impl<'a> Evidence<'a> {
         if let Some((a, r)) = self.inside {
             return Some(Reason::Upstream(a, r));
         }
-        if let Some(KernelEvidence::Inside(feed, release)) = self.kernel {
+        if let Some(KernelEvidence::Inside(feed, release, _)) = self.kernel {
             return Some(Reason::Kernel(feed, release));
         }
         if outside.is_some() {
@@ -197,7 +228,7 @@ pub fn scan<'a>(
 ) -> Scan<'a> {
     let compare = profile.inventory.compare;
     // Unselected sources must not contribute evidence, even if a caller has
-    // already loaded them. A tracker exclusion could hide an upstream match.
+    // already loaded them. A tracker exclusion could demote an upstream match.
     let groups = if profile.tracker.is_some() {
         groups
     } else {
@@ -302,7 +333,7 @@ pub fn scan<'a>(
                         pkg.beyond_kernel_data = feed.predates(release);
                         for r in &feed.records {
                             let evidence = match r.assess(release) {
-                                Exposure::Until(_) => KernelEvidence::Inside(feed, release),
+                                Exposure::Until(_) => KernelEvidence::Inside(feed, release, r.id),
                                 Exposure::Open => KernelEvidence::Open(feed),
                                 Exposure::Outside if covered && issues.contains_key(r.id) => {
                                     KernelEvidence::Outside(r.id)
@@ -354,6 +385,10 @@ pub fn scan<'a>(
                 Reason::TrackerConflict(g, other) => (4, g.name.as_str(), other.name.as_str()),
                 Reason::UpstreamConflict(a, b) => (5, a.issues[0].as_str(), b.issues[0].as_str()),
                 Reason::UnknownStart(a) => (6, a.issues[0].as_str(), ""),
+                Reason::Excluded(g, Inside::Advisory(a, _)) => {
+                    (7, g.name.as_str(), a.issues[0].as_str())
+                }
+                Reason::Excluded(g, Inside::Kernel(id)) => (7, g.name.as_str(), *id),
             };
             details
                 .entry(key)

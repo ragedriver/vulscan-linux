@@ -9,10 +9,17 @@ done
 if [ "$CACHYOS" = yes ]; then
     [ -z "$INFO" ] && [ "$arg" != https://security.archlinux.org/issues/all.json ] || exit 7
 fi
+if [ "$FAIL" = curl-stderr ]; then
+    echo "error: corrupted database entry 'ignored'" >&2
+fi
 if [ "$FAIL" = curl ]; then
     printf '\033[31mnetwork error\n' >&2
     exit 22
 fi
+# Leading spaces make a feed larger, but keep it valid.
+case "$LARGE $arg" in
+    ?*" "*"/$LARGE") printf '%5000s\n' '' ;;
+esac
 case "$arg" in
     https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json)
         if [ "$FAIL" = kev ]; then

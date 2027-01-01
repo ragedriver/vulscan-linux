@@ -1,5 +1,6 @@
 use std::{fmt, io};
 
+use crate::date::{self, Day};
 use crate::validate::cve;
 
 #[cfg(test)]
@@ -86,6 +87,7 @@ impl Record<'_> {
 
 pub struct Feed<'a> {
     pub date: &'a str,
+    pub day: Day,
     pub records: Vec<Record<'a>>,
     // The newest listed fix, and the newest series with a fix in a point release.
     // A mainline fix can be listed before that release is out.
@@ -187,8 +189,8 @@ pub fn parse(text: &str) -> io::Result<Feed<'_>> {
     let (header, rows) = text.split_once('\n').unwrap_or_default();
     let date = header
         .strip_prefix("# ")
-        .filter(|d| d.len() == 10 && d.bytes().all(|b| b == b'-' || b.is_ascii_digit()));
-    let date = date.ok_or_else(|| io::Error::other("invalid bundled kernel data header"))?;
+        .and_then(|date| Some((date, date::parse(date, b'-')?)));
+    let (date, day) = date.ok_or_else(|| io::Error::other("invalid bundled kernel data header"))?;
     let mut records: Vec<Record> = Vec::new();
     for (i, line) in rows.lines().enumerate() {
         let record = record(line)
@@ -207,6 +209,7 @@ pub fn parse(text: &str) -> io::Result<Feed<'_>> {
     };
     Ok(Feed {
         date,
+        day,
         newest,
         newest_series: point.series(),
         records,

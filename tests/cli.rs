@@ -4,10 +4,10 @@ use std::process::Command;
 
 fn cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vulscan"));
-    // Restrict PATH to the local stubs. Tests never inspect the host or use the network.
-    command
-        .env_clear()
-        .env("PATH", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/bin"));
+    // The binary ignores PATH and always runs the real pacman and curl, so no stub can
+    // replace them here. Only test arguments that never start a scan. src/tests.rs
+    // covers scans without inspecting the host or using the network.
+    command.env_clear();
     command
 }
 

@@ -16,7 +16,23 @@ pub const TRACKER: Tracker = Tracker {
     parse: advisories,
 };
 
+// Matching handles each package and CVE pair of a group. The full feed had 8,233
+// pairs in January 2027, but a small feed can describe billions.
+const PAIR_LIMIT: usize = 250_000;
+// Each pair compares versions and can print every field. Real fields have at most
+// 31 bytes.
+const FIELD_LIMIT: usize = 256;
+
 impl Group {
+    fn bounded(&self) -> bool {
+        [&self.name, &self.severity, &self.kind, &self.affected]
+            .into_iter()
+            .chain(&self.fixed)
+            .chain(&self.packages)
+            .chain(&self.issues)
+            .all(|field| field.len() <= FIELD_LIMIT)
+    }
+
     fn valid(&self) -> bool {
         let valid_range = match &self.fixed {
             Some(fixed) => token(fixed) && pacman_vercmp(&self.affected, fixed).is_lt(),
@@ -50,11 +66,18 @@ pub fn advisories(raw: &[u8]) -> io::Result<Vec<Group>> {
         return Err(io::Error::other("empty Arch Security Tracker feed"));
     }
     let mut ids = HashSet::with_capacity(groups.len());
+    let mut pairs = 0_usize;
     for (i, group) in groups.iter().enumerate() {
-        if !group.valid() || !ids.insert(&group.name) {
+        if !group.bounded() || !group.valid() || !ids.insert(&group.name) {
             return Err(io::Error::other(format!(
                 "invalid or duplicate Arch Security Tracker record at position {}",
                 i + 1
+            )));
+        }
+        pairs = pairs.saturating_add(group.packages.len().saturating_mul(group.issues.len()));
+        if pairs > PAIR_LIMIT {
+            return Err(io::Error::other(format!(
+                "Arch Security Tracker feed exceeds the limit of {PAIR_LIMIT} package-CVE pairs"
             )));
         }
     }

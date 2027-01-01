@@ -106,6 +106,8 @@ includes the source, severity, issue type or summary, CVEs and any listed fix.
 
 **Inconclusive advisories** include unknown tracker status, newer builds
 without a recorded fix, incomplete upstream ranges and conflicting evidence.
+On Arch, they also include upstream matches that Arch has fixed or marked
+`Not affected` in its own build. These entries show both sources.
 Kernel CVEs with no later fix recorded are grouped into one inconclusive entry.
 They remain visible in the full report. A package can have both actionable
 and inconclusive CVEs. Both filters hide inconclusive details while
@@ -125,6 +127,10 @@ URLs for every scan of a given distribution. Package names, versions,
 repository information and the CVEs found stay on your machine. Scans make
 no system changes.
 
+Vulscan always runs `/usr/bin/pacman` and `/usr/bin/curl`, regardless of `PATH`.
+Other environment variables still apply, including curl's proxy and certificate
+settings.
+
 - The [curl project](https://curl.se/docs/vuln.json) supplies version ranges
   for curl and libcurl, including fixes in separate release branches. The
   `curl` package on [Arch](https://archlinux.org/packages/core/x86_64/curl/files/)
@@ -135,6 +141,8 @@ no system changes.
 - A [dated snapshot](data/README.md) compiled into the binary supplies OpenSSL
   and selected Python package ranges plus individually reviewed fixes. The
   report prints the snapshot date. Update the binary for a newer snapshot.
+  The report warns if this snapshot or the kernel snapshot below is more than
+  30 days old or dated more than a day in the future.
 - A second [bundled snapshot](data/README.md#linux-kernel) supplies the Linux
   kernel CVE team's release ranges. Both profiles check `linux` and `linux-lts`.
   The [CachyOS profile](#cachyos) checks four additional kernels. Vulscan checks
@@ -144,8 +152,16 @@ no system changes.
 
 Vulscan uses exact package names and normalizes known stable release formats
 only for upstream comparisons. It counts unrecognized upstream versions as
-skipped. A failed inventory query stops the scan. An unavailable or malformed
-curl advisory feed triggers a reduced-coverage warning.
+skipped. A failed inventory query stops the scan. So does any `pacman` error
+that could mean it skipped a damaged package entry, even if the query succeeds.
+Other `pacman` messages appear near the top of the report in every mode, limited
+to five lines and a count of the rest. They include signature errors for
+repository databases, which don't affect the list of installed packages. An
+unavailable or malformed curl advisory feed triggers a reduced-coverage warning.
+
+Vulscan reads up to 64 MiB of inventory output, 8 MiB per feed and 8 MiB of
+error messages per command. It stops a command that exceeds a limit and treats
+it as a failed query or download. It never uses partial output.
 
 ### CISA KEV catalog
 
@@ -161,17 +177,34 @@ scans still report their findings with a warning that exploitation status
 is unavailable. A scan requesting `--exploited-only` exits with code `1`
 because the filter requires a valid catalog.
 
+The report warns if the catalog is more than 30 days old, since recently listed
+CVEs may be missing, or dated more than a day in the future. `--exploited-only`
+still works with such a catalog.
+
 ### Arch Linux
 
 Vulscan runs [`pacman -Q`](https://man.archlinux.org/man/pacman.8) once and
 downloads the [Arch Security Tracker](https://security.archlinux.org/issues/all.json),
 curl and KEV feeds in parallel. An unavailable or invalid Arch feed stops
-the scan.
+the scan. So does a feed with more than 250,000 package-CVE pairs in total,
+about 30 times the size of the current one, or a text field over 256 bytes.
 
 Arch comparisons use [pacman ordering](https://man.archlinux.org/man/vercmp.8)
 for epochs and package releases. Vulscan resolves individual CVEs, so resolving
-one issue in a group keeps the others visible. An explicit Arch fix or
-`Not affected` decision takes priority over an upstream match.
+one issue in a group keeps the others visible.
+
+An explicit Arch fix or `Not affected` decision hides a CVE unless other evidence
+contradicts it. The decision covers only Arch's own build, so a clear upstream
+match stays visible as inconclusive, never as actionable. A match isn't clear if
+upstream sources disagree, lack a starting version or list no later kernel fix.
+If another Arch advisory still lists the installed build as affected, the report
+shows conflicting sources.
+
+The exception is a fix that came before the other advisory. It doesn't apply if
+that advisory's affected build is the fixed build or newer, so the advisory is
+reported as usual. If it is unresolved, it stays visible as inconclusive unless
+upstream ranges settle it. If several are unresolved for one CVE, the report
+shows the one with the latest affected build.
 An upstream range can identify an earlier vulnerable version than the one
 Arch recorded. A known upper bound alone can rule out a stale warning,
 but cannot establish which earlier releases were affected.
@@ -179,7 +212,9 @@ but cannot establish which earlier releases were affected.
 The Arch profile checks package names and versions without identifying the
 repository each package came from. Arch advisories may be inaccurate for
 AUR packages, local builds or packages from other repositories, including
-CachyOS repositories enabled on Arch Linux.
+CachyOS repositories enabled on Arch Linux. An Arch decision can still hide a
+CVE in such a package if there is no clear upstream match, for example because
+upstream sources disagree, lack a starting version or don't cover the CVE.
 
 ### CachyOS
 
@@ -214,7 +249,10 @@ change which CVEs apply, so verify the installed build before acting.
 ## Exit codes and tests
 
 The exit code is `0` for a completed scan, including scans with findings or
-a reduced-coverage warning, `1` for a failed scan and `2` for invalid arguments.
+warnings about reduced coverage or old data, `1` for a failed scan and `2` for
+invalid arguments.
+A scan also fails if `pacman` reports an error that may leave packages out of
+the inventory.
 
 ```sh
 cargo test --locked --all-targets

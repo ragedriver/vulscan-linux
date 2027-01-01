@@ -139,4 +139,36 @@ record counts and source revision above. The refresh script regenerates
 kernel data alone, pass only `--kernel`. If the kernel data gains a CVE that has
 a reviewed `linux` rule, the script stops until that rule is removed. No file
 changes unless every source passes validation. Rebuild the binary to use the
-new files.
+new files. Reports warn once a snapshot is more than 30 days old.
+
+The script writes every new file to a temporary file in `data/` before it
+replaces the first one. Replaced files keep their permissions. Errors and Ctrl+C
+remove the temporary files, but a forced stop can leave some behind, such as
+`kernel.txt.x2v9q1ab.tmp`. These are safe to delete. If the script stops between
+two replacements, restore the files with Git and run it again.
+
+The script prints how many OpenSSL and PyPA records it skipped and why. Before
+writing, it compares the new data with the files in this directory by package
+and CVE. It prints the number of entries removed and added for each source and
+lists every removed entry. An entry that only moves to another source doesn't
+count as removed. Version ranges aren't compared, so check them in the diff.
+
+The script stops without changing any file if any of these applies:
+
+- OpenSSL, PyPA or the kernel data loses more than 1% of its previous entries.
+- A package with OpenSSL or PyPA entries loses all its entries.
+- OpenSSL, PyPA or the kernel data has no previous entries to compare. This also
+  happens after a source link changes in the script, because the links identify
+  the old entries. Those entries are then counted as reviewed rules.
+
+Check the listed removals against the source, for example for withdrawn
+advisories. If they are correct, run the same command again with
+`--accept-removals`. Removed rules from `reviewed.json` are listed but never
+need the flag.
+
+After changing the script, run its tests. They need only Python and use
+temporary files.
+
+```sh
+python3 tools/test_refresh.py
+```

@@ -81,3 +81,52 @@ fn status_and_unrecorded_fixes_control_confidence() {
     assert_eq!(group.finding("22.08.0-1", pacman_vercmp), Affected);
     assert_eq!(group.finding("23.01.0-1", pacman_vercmp), Possible);
 }
+
+#[test]
+fn the_total_number_of_package_and_cve_pairs_is_limited() {
+    let feed = |groups: &[(usize, usize)]| {
+        let rows = groups.iter().enumerate().map(|(i, &(packages, issues))| {
+            serde_json::json!({
+                "name": format!("AVG-{i}"), "status": "Unknown", "severity": "Unknown",
+                "type": "unknown", "affected": "1.0-1", "fixed": null,
+                "packages": (0..packages).map(|n| format!("p{n}")).collect::<Vec<_>>(),
+                "issues": (0..issues).map(|n| format!("CVE-2026-{n:04}")).collect::<Vec<_>>(),
+            })
+        });
+        serde_json::to_vec(&rows.collect::<Vec<_>>()).unwrap()
+    };
+    let mut groups = vec![(10, 100); PAIR_LIMIT / 1000];
+    assert_eq!(advisories(&feed(&groups)).unwrap().len(), 250);
+    assert!(advisories(&feed(&[(500, 500)])).is_ok());
+
+    groups.push((1, 1));
+    for groups in [&groups[..], &[(501, 500)]] {
+        let error = advisories(&feed(groups)).err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Arch Security Tracker feed exceeds the limit of 250000 package-CVE pairs"
+        );
+    }
+}
+
+#[test]
+fn every_text_field_is_limited_to_256_bytes() {
+    let feed = |field: &str, text: String| {
+        let mut groups: serde_json::Value = serde_json::from_str(GROUP).unwrap();
+        *groups[0].pointer_mut(field).unwrap() = text.into();
+        advisories(&serde_json::to_vec(&groups).unwrap())
+    };
+    for (field, start) in [
+        ("/name", "AVG-"),
+        ("/severity", "1"),
+        ("/type", "1"),
+        ("/affected", "0"), // below the fixed version
+        ("/fixed", "99"),
+        ("/packages/3", "1"),
+        ("/issues/1", "CVE-2026-"),
+    ] {
+        let text = |length| format!("{start}{}", "0".repeat(length - start.len()));
+        assert!(feed(field, text(256)).is_ok(), "{field}");
+        assert!(feed(field, text(257)).is_err(), "{field}");
+    }
+}

@@ -4,7 +4,7 @@ use std::io;
 use amivuln_version::pacman_vercmp;
 use serde::Deserialize;
 
-use crate::validate::{cve, token};
+use crate::validate::{cve, digits, token};
 
 pub const CURL_URL: &str = "https://curl.se/docs/vuln.json";
 
@@ -64,10 +64,6 @@ impl Advisory {
         }
         result
     }
-}
-
-fn digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn numeric(s: &str) -> bool {

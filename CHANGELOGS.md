@@ -1,5 +1,52 @@
 # Vulscan changelog
 
+## v0.4.1
+
+### Changed
+
+- Scans that previously succeeded despite a damaged `pacman` database now exit
+  with code `1`.
+- Warnings from `pacman` now appear in the report in every mode. So do errors
+  that leave the package list intact, such as repository signature errors.
+  Long lists are shortened to five lines and a count.
+- An Arch fix or `Not affected` decision no longer hides a matching upstream
+  finding. The decision covers only Arch's own build, and Vulscan doesn't check
+  where a package came from. The report now shows the match as inconclusive with
+  both sources. CachyOS reports are unchanged.
+- Reports now warn in every mode if the KEV catalog, the bundled advisory
+  snapshot or the bundled kernel snapshot is more than 30 days old, or dated
+  more than a day in the future. Exit codes stay the same.
+- Vulscan now always runs `/usr/bin/pacman` and `/usr/bin/curl` instead of
+  searching `PATH`.
+- Vulscan now stops reading after 64 MiB of inventory output, 8 MiB per feed or
+  8 MiB of error messages. Exceeding a limit counts as a failed query or
+  download. Long error messages from failed commands are shortened.
+- Arch feeds with more than 250,000 package-CVE pairs in total or a text field
+  over 256 bytes are now rejected. The current feed has about 8,000 pairs and no
+  field over 31 bytes.
+- The maintainer script `tools/refresh.py` now counts the records it skips by
+  reason and lists every package and CVE that a refresh would remove. It changes
+  no file if OpenSSL, PyPA or kernel data loses more than 1% of its entries or
+  has no previous entries to compare, or if a package with OpenSSL or PyPA
+  entries loses all its entries. `--accept-removals` overrides this. Removed
+  reviewed rules are only listed.
+
+### Fixed
+
+- Packages that `pacman` skipped because of a damaged local database could go
+  missing from a scan without notice. Vulscan now stops before any download and
+  shows the first error.
+- An earlier Arch fix could hide a later unresolved advisory for the same
+  package and CVE. The later advisory now appears as inconclusive unless
+  upstream ranges settle it.
+- If several unresolved Arch advisories covered the same CVE, feed order
+  decided which one appeared. The report now shows the one with the latest
+  affected build.
+- `tools/refresh.py` could overwrite an unrelated file through a symbolic link
+  at one of its fixed temporary paths. It now creates new files with unique
+  names, removes them after an error or Ctrl+C and keeps the permissions of
+  replaced files.
+
 ## v0.4.0
 
 ### Added

@@ -1,4 +1,18 @@
 #!/bin/sh
+# Pacman still succeeds after the first two, but skips a package in "database".
+case "$FAIL" in
+    database)
+        printf '%s\n' "error: invalid metadata for package pam-1.7.0-2 (invalid architecture)" >&2
+        printf "error: corrupted database entry 'lost\033[31m-1.0-1'\n" >&2 ;;
+    notices)
+        printf 'error: core: signature from "Jos\303\251 <jose@example.org>" is unknown trust\n' >&2
+        printf '%s\n' "error: invalid metadata for package pam-1.7.0-2 (invalid architecture)" \
+            "error: unknown install reason for package curl: 7" >&2
+        for name in a b c d e; do
+            echo "warning: $name: unknown key '%INSTALLED_DB%' in local database" >&2
+        done ;;
+    pacman) echo "error: corrupted database entry 'lost'" >&2 ;;
+esac
 if [ "$CACHYOS" = yes ]; then
     [ "$LC_ALL" = C ] && [ "$*" = "-Qi --color never" ] || exit 3
     printf '%s' "$INFO"
